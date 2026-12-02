@@ -75,10 +75,9 @@ class U8ConfigFlow(ConfigFlow, domain=DOMAIN):
             client = U8ModbusClient(
                 host,
                 user_input.get(CONF_PORT, DEFAULT_PORT),
-                slave,
             )
             ok = await self.hass.async_add_executor_job(
-                self._try_connect, client, register_offset
+                self._try_connect, client, register_offset, slave
             )
             await self.hass.async_add_executor_job(client.close)
             if not ok:
@@ -106,10 +105,12 @@ class U8ConfigFlow(ConfigFlow, domain=DOMAIN):
         return self.async_create_entry(title=title, data=dict(user_input))
 
     @staticmethod
-    def _try_connect(client: U8ModbusClient, register_offset: int) -> bool:
+    def _try_connect(
+        client: U8ModbusClient, register_offset: int, slave: int
+    ) -> bool:
         """同步探测设备是否可读（地址遵循 register_offset）。"""
         try:
-            values = client.read_holding(READ_START_REG + register_offset, 1)
+            values = client.read_holding(READ_START_REG + register_offset, 1, slave)
             return bool(values)
         except Exception:  # noqa: BLE001
             return False

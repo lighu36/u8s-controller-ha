@@ -5,7 +5,7 @@
 # U8 系列地冷控制器 · Home Assistant 集成（Modbus TCP）
 
 基于《控制器通讯协议.xlsx》（型号 U8Swifi-HDYH1 / U8S-DP）编写的 Home Assistant 自定义集成。
-通过一个 Modbus TCP 网关/串口服务器接入控制器，支持**一次配置 8 台设备**，每台设备独立连接与轮询。
+通过一个 Modbus TCP 网关/串口服务器接入控制器，支持**一次配置 8 台设备**；同一网关下的多台控制器共用一条 TCP 连接，按 485 从站地址区分。
 
 <p align="left">
   <a href="https://github.com/lighu36/u8s-controller-ha/actions/workflows/hassfest.yml"><img src="https://github.com/lighu36/u8s-controller-ha/actions/workflows/hassfest.yml/badge.svg" alt="hassfest"></a>
@@ -111,57 +111,58 @@ Home Assistant 的 `HVACMode` 没有对应取值。因此：
 
 ### YAML 方式（推荐批量）
 
-在 `configuration.yaml` 中加入：
+同一台 Modbus TCP 网关（串口服务器）下挂多台 485 控制器时，**host 相同、485 地址（slave）不同**：
 
 ```yaml
 u8s_controller:
   devices:
     - name: 1号控制器-客厅
-      host: 192.168.1.101
+      host: 192.168.1.100
       port: 502
       slave: 1
-      scan_interval: 30
-      register_offset: -1
 
     - name: 2号控制器-主卧
-      host: 192.168.1.102
+      host: 192.168.1.100
       port: 502
-      slave: 1
-      scan_interval: 30
-      register_offset: -1
+      slave: 2
 
     - name: 3号控制器-次卧
-      host: 192.168.1.103
+      host: 192.168.1.100
       port: 502
-      slave: 1
+      slave: 3
 
     - name: 4号控制器-书房
-      host: 192.168.1.104
+      host: 192.168.1.100
       port: 502
-      slave: 1
+      slave: 4
 
     - name: 5号控制器-餐厅
-      host: 192.168.1.105
+      host: 192.168.1.100
       port: 502
-      slave: 1
+      slave: 5
 
     - name: 6号控制器-厨房
-      host: 192.168.1.106
+      host: 192.168.1.100
       port: 502
-      slave: 1
+      slave: 6
 
     - name: 7号控制器-阳台
-      host: 192.168.1.107
+      host: 192.168.1.100
       port: 502
-      slave: 1
+      slave: 7
 
     - name: 8号控制器-客房
-      host: 192.168.1.108
+      host: 192.168.1.100
       port: 502
-      slave: 1
+      slave: 8
 ```
 
-保存后重启 Home Assistant。每台设备会生成一个独立设备，包含上表所列全部实体。
+保存后重启 Home Assistant。每台控制器会生成一个独立设备，包含上表所列全部实体。
+
+> **同一 `host:port` 下的所有设备共用一条 TCP 连接**，通过 `slave` 区分，不会占用多条网关连接。
+> 前提是每台控制器的 485 地址（从站地址）已在设备上设置成不同值。
+
+如果每台控制器各有独立网关（独立 IP），则把 `host` 改成各自 IP、`slave` 保持 1 即可。
 
 ### UI 方式
 
@@ -245,6 +246,7 @@ u8s_controller:
 - 一次读取寄存器 1~24（共 24 个），减少轮询次数。
 - 寄存器 11（背光）高/低字节分别由 `select` 和 `number` 控制，写入时自动保留另一字节。
 - 带缩放的寄存器在写入时自动做反向换算（显示值 ÷ 缩放系数 → 原始整数值）。
+- 同一 `host:port` 下的多台控制器**共用一条 TCP 连接**，按 `slave` 区分；所有读写串行化，避免并发冲突。
 - 所有网络读写均在 executor 中执行，不阻塞 HA 事件循环。
 - 一次操作涉及多个寄存器时（如开机 + 切模式），先顺序写入、结束后**只刷新一次**，
   避免短时间内触发多次轮询打爆网关。
@@ -259,16 +261,18 @@ u8s_controller:
 | 无法连接 | 确认网关 IP/端口、从站地址正确，控制器已上电，TCP 502 端口可达 |
 | 能连接但读数错乱 | 切换 `register_offset` 为 `0` 再试 |
 | 写入无效 | 部分设备需功能码 16 批量写入，当前仅支持 06 单寄存器写入 |
-| 只有部分设备在线 | 网关并发连接数不足，见[已知限制](#8-已知限制) |
+| 多台设备读数相同 / 错乱 | 检查各控制器 485 地址是否重复，`slave` 必须唯一 |
+| 只有部分设备在线 | 确认网关已开启多从站转发，且 485 地址设置正确 |
 | 日志出现 pymodbus 相关 TypeError | 升级到 v1.1.0 及以上版本 |
 
 ---
 
 ## 8. 已知限制
 
-- **每台设备独立建立一条 Modbus TCP 连接**。8 台设备会占用 8 条并发连接，
-  请确认所用网关/串口服务器支持足够的并发连接数（部分型号仅支持 1~2 条）。
-  若网关不支持多连接，建议在网关上开启多主机转发，或减少单次接入的设备数量。
+- **485 地址必须唯一**：同一条 485 总线上的多台控制器需要设置不同的从站地址（`slave`），
+  地址冲突会导致读数错乱或通信失败。
+- **同一网关共用一条连接**：`host` + `port` 相同的设备只建立一条 TCP 连接，
+  适合并发连接数受限的串口服务器；不同网关则各自建立连接。
 - **只实现了功能码 03 / 06**（读保持寄存器、写单寄存器）。若个别参数在特定
   固件上需要功能码 16 批量写入，当前版本无法覆盖。
 - **寄存器映射依赖 `register_offset`**。不同固件的 1-based / 0-based 编址不一致，

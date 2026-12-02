@@ -1,6 +1,12 @@
 """U8 控制器 Modbus TCP 通讯协调器。
 
-每台设备对应一个 U8Coordinator 实例，独立维护一条 Modbus TCP 连接。
+一台 Modbus TCP 网关（串口服务器）下可以挂多台 485 控制器，通过从站地址区分。
+因此本模块把「连接」与「设备」拆开：
+
+- U8ModbusClient  : 一条 TCP 连接，可被同一网关下的多台设备共用；
+- U8ConnectionPool: 按 (host, port) 复用连接并做引用计数；
+- U8Coordinator   : 每台控制器一个，持有共享连接 + 自己的从站地址。
+
 读取数据通过 DataUpdateCoordinator 定时轮询，写入在 executor 中同步执行，
 避免阻塞 Home Assistant 事件循环。
 """
@@ -10,6 +16,7 @@ from __future__ import annotations
 import asyncio
 import inspect
 import logging
+import threading
 from datetime import timedelta
 from typing import Any
 
@@ -23,7 +30,7 @@ _LOGGER = logging.getLogger(__name__)
 
 
 class U8ModbusClient:
-    """对 pymodbus ModbusTcpClient 的轻量封装。
+    """一条 Modbus TCP 连接，可被多台从站设备共用。
 
     pymodbus 各版本之间从站参数名变过多次，这里做运行时探测以保持兼容：
 
@@ -36,15 +43,18 @@ class U8ModbusClient:
     ============  ==================  ==========================
 
     由于 3.8 起 ``count`` 为 keyword-only，本模块所有调用一律使用关键字传参。
+
+    一条连接会被同一网关下的多个 coordinator 并发使用（各自在 executor 线程中），
+    而 pymodbus 的同步客户端不是线程安全的，因此所有读写都用一把锁串行化。
     """
 
-    def __init__(self, host: str, port: int, slave: int, timeout: int = 5) -> None:
+    def __init__(self, host: str, port: int, timeout: int = 5) -> None:
         self._host = host
         self._port = port
-        self._slave = slave
         self._timeout = timeout
         self._client: Any = None
         self._slave_param = "slave"
+        self._lock = threading.Lock()
         self._init_client()
 
     def _init_client(self) -> None:
@@ -72,13 +82,12 @@ class U8ModbusClient:
                 return name
         return "slave"
 
-    @property
-    def _slave_kwargs(self) -> dict[str, int]:
+    def _slave_kwargs(self, slave: int) -> dict[str, int]:
         """按探测结果生成从站地址关键字参数。"""
-        return {self._slave_param: self._slave}
+        return {self._slave_param: slave}
 
     def _connect(self) -> None:
-        """建立连接；已连接则直接返回。"""
+        """建立连接；已连接则直接返回。调用方需持有 self._lock。"""
         if self._client is None:
             self._init_client()
         try:
@@ -86,13 +95,11 @@ class U8ModbusClient:
         except Exception as exc:  # noqa: BLE001 - pymodbus 抛自家异常
             self.close()
             raise ConnectionError(
-                f"无法连接 {self._host}:{self._port} (slave={self._slave}): {exc}"
+                f"无法连接 {self._host}:{self._port}: {exc}"
             ) from exc
         if not connected:
             self.close()
-            raise ConnectionError(
-                f"无法连接 {self._host}:{self._port} (slave={self._slave})"
-            )
+            raise ConnectionError(f"无法连接 {self._host}:{self._port}")
 
     @staticmethod
     def _is_error(result: Any) -> bool:
@@ -104,24 +111,30 @@ class U8ModbusClient:
             return bool(checker())
         return False
 
-    def read_holding(self, address: int, count: int) -> list[int]:
-        """读取保持寄存器，返回寄存器值列表。"""
-        self._connect()
-        result = self._client.read_holding_registers(
-            address, count=count, **self._slave_kwargs
-        )
-        if self._is_error(result):
-            raise ConnectionError(f"读取寄存器 {address} 失败: {result}")
-        return list(result.registers)
+    def read_holding(self, address: int, count: int, slave: int) -> list[int]:
+        """读取指定从站的保持寄存器。"""
+        with self._lock:
+            self._connect()
+            result = self._client.read_holding_registers(
+                address, count=count, **self._slave_kwargs(slave)
+            )
+            if self._is_error(result):
+                raise ConnectionError(
+                    f"读取 {self._host} 从站 {slave} 寄存器 {address} 失败: {result}"
+                )
+            return list(result.registers)
 
-    def write_register(self, address: int, value: int) -> None:
-        """写单个保持寄存器（功能码 06）。"""
-        self._connect()
-        result = self._client.write_register(
-            address, value & 0xFFFF, **self._slave_kwargs
-        )
-        if self._is_error(result):
-            raise ConnectionError(f"写寄存器 {address}={value} 失败: {result}")
+    def write_register(self, address: int, value: int, slave: int) -> None:
+        """写指定从站的单个保持寄存器（功能码 06）。"""
+        with self._lock:
+            self._connect()
+            result = self._client.write_register(
+                address, value & 0xFFFF, **self._slave_kwargs(slave)
+            )
+            if self._is_error(result):
+                raise ConnectionError(
+                    f"写入 {self._host} 从站 {slave} 寄存器 {address}={value} 失败: {result}"
+                )
 
     def close(self) -> None:
         """关闭连接。"""
@@ -133,6 +146,54 @@ class U8ModbusClient:
             self._client = None
 
 
+class U8ConnectionPool:
+    """按 (host, port) 复用 Modbus TCP 连接，并做引用计数。
+
+    同一网关下挂多台控制器时只会建立一条 TCP 连接，避免部分串口服务器
+    并发连接数不足（常见仅 1~2 条）导致设备连不上。
+    """
+
+    def __init__(self) -> None:
+        self._clients: dict[tuple[str, int], tuple[U8ModbusClient, int]] = {}
+
+    async def async_get(
+        self, hass: HomeAssistant, host: str, port: int
+    ) -> U8ModbusClient:
+        """获取（或创建）一条连接，引用计数 +1。"""
+        key = (host, port)
+        existing = self._clients.get(key)
+        if existing is not None:
+            client, refs = existing
+            self._clients[key] = (client, refs + 1)
+            return client
+
+        client = await hass.async_add_executor_job(U8ModbusClient, host, port)
+        self._clients[key] = (client, 1)
+        _LOGGER.debug("建立新的 Modbus 连接 %s:%s", host, port)
+        return client
+
+    async def async_release(self, hass: HomeAssistant, host: str, port: int) -> None:
+        """释放连接，引用计数归零时真正关闭。"""
+        key = (host, port)
+        entry = self._clients.get(key)
+        if entry is None:
+            return
+        client, refs = entry
+        if refs <= 1:
+            self._clients.pop(key, None)
+            await hass.async_add_executor_job(client.close)
+            _LOGGER.debug("关闭 Modbus 连接 %s:%s", host, port)
+        else:
+            self._clients[key] = (client, refs - 1)
+
+    async def async_close_all(self, hass: HomeAssistant) -> None:
+        """关闭全部连接（HA 停止时调用）。"""
+        clients = [client for client, _ in self._clients.values()]
+        self._clients.clear()
+        for client in clients:
+            await hass.async_add_executor_job(client.close)
+
+
 class U8Coordinator(DataUpdateCoordinator[dict[int, int]]):
     """按设备维护的轮询协调器。数据以"协议寄存器号"为键。"""
 
@@ -141,6 +202,7 @@ class U8Coordinator(DataUpdateCoordinator[dict[int, int]]):
         hass: HomeAssistant,
         client: U8ModbusClient,
         name: str,
+        slave: int,
         scan_interval: int,
         register_offset: int,
     ) -> None:
@@ -151,6 +213,7 @@ class U8Coordinator(DataUpdateCoordinator[dict[int, int]]):
             update_interval=timedelta(seconds=scan_interval),
         )
         self.client = client
+        self.slave = slave
         self.register_offset = register_offset
         self.device_name = name
         self._write_lock = asyncio.Lock()
@@ -165,7 +228,7 @@ class U8Coordinator(DataUpdateCoordinator[dict[int, int]]):
         count = READ_END_REG - READ_START_REG + 1
         try:
             values = await self.hass.async_add_executor_job(
-                self.client.read_holding, start_addr, count
+                self.client.read_holding, start_addr, count, self.slave
             )
         except Exception as exc:  # noqa: BLE001
             raise UpdateFailed(f"读取 {self.device_name} 失败: {exc}") from exc
@@ -191,7 +254,7 @@ class U8Coordinator(DataUpdateCoordinator[dict[int, int]]):
         async with self._write_lock:
             try:
                 await self.hass.async_add_executor_job(
-                    self.client.write_register, address, value
+                    self.client.write_register, address, value, self.slave
                 )
             except Exception as exc:  # noqa: BLE001
                 raise HomeAssistantError(
@@ -210,5 +273,5 @@ class U8Coordinator(DataUpdateCoordinator[dict[int, int]]):
         await self.async_request_refresh()
 
     async def async_close(self) -> None:
-        """关闭连接。"""
+        """关闭连接（仅用于独立连接场景，共享连接请用连接池释放）。"""
         await self.hass.async_add_executor_job(self.client.close)

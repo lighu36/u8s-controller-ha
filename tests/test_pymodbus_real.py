@@ -12,7 +12,7 @@ from u8s_controller import coordinator  # noqa: E402
 
 
 def test_detected_param_exists_in_real_signature() -> None:
-    client = coordinator.U8ModbusClient("127.0.0.1", 502, 3)
+    client = coordinator.U8ModbusClient("127.0.0.1", 502)
     try:
         params = inspect.signature(client._client.read_holding_registers).parameters
         assert client._slave_param in params

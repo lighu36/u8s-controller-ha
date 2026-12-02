@@ -1,9 +1,11 @@
 """U8 系列控制器 Modbus TCP 集成。
 
 支持两种配置方式：
-  1. configuration.yaml 中列出 devices（可一次性配置 8 台设备）；
+  1. configuration.yaml 中列出 devices（可一次性配置多台设备）；
   2. UI 配置流（设置 -> 设备与服务 -> 添加集成）逐台添加。
-每台设备对应一个 config entry / coordinator，独立连接。
+
+每台控制器对应一个 config entry / coordinator；同一网关（host:port）下的多台
+控制器共用一条 TCP 连接，通过各自的从站地址（slave / 485 地址）区分。
 """
 
 from __future__ import annotations
@@ -12,8 +14,8 @@ import logging
 
 import voluptuous as vol
 from homeassistant.config_entries import ConfigEntry
-from homeassistant.const import CONF_HOST, CONF_PORT
-from homeassistant.core import HomeAssistant
+from homeassistant.const import CONF_HOST, CONF_PORT, EVENT_HOMEASSISTANT_STOP
+from homeassistant.core import Event, HomeAssistant
 from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers.typing import ConfigType
 
@@ -30,9 +32,11 @@ from .const import (
     DOMAIN,
     PLATFORMS,
 )
-from .coordinator import U8Coordinator, U8ModbusClient
+from .coordinator import U8ConnectionPool, U8Coordinator
 
 _LOGGER = logging.getLogger(__name__)
+
+POOL_KEY = "_pool"
 
 # YAML 配置：允许在 devices 列表下配置多台设备
 DEVICE_SCHEMA = vol.Schema(
@@ -64,16 +68,33 @@ CONFIG_SCHEMA = vol.Schema(
 )
 
 
+def _async_get_pool(hass: HomeAssistant) -> U8ConnectionPool:
+    """获取（或创建）全局连接池，并注册 HA 停止时的清理。"""
+    domain_data = hass.data.setdefault(DOMAIN, {})
+    pool: U8ConnectionPool | None = domain_data.get(POOL_KEY)
+    if pool is not None:
+        return pool
+
+    pool = U8ConnectionPool()
+    domain_data[POOL_KEY] = pool
+
+    async def _async_close_pool(_event: Event) -> None:
+        await pool.async_close_all(hass)
+
+    hass.bus.async_listen_once(EVENT_HOMEASSISTANT_STOP, _async_close_pool)
+    return pool
+
+
 async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
     """处理 YAML 配置：为每台设备创建一个 config entry。"""
+    _async_get_pool(hass)
+
     if DOMAIN not in config:
         return True
 
     devices = config[DOMAIN].get("devices", [])
     if not devices:
         return True
-
-    hass.data.setdefault(DOMAIN, {})
 
     for device in devices:
         # 若已有相同 host/slave 的 entry 则跳过，避免重复添加
@@ -96,7 +117,8 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
 
 async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     """从 config entry 建立连接并加载平台。"""
-    hass.data.setdefault(DOMAIN, {})
+    pool = _async_get_pool(hass)
+    domain_data = hass.data[DOMAIN]
 
     host = entry.data[CONF_HOST]
     port = entry.data.get(CONF_PORT, DEFAULT_PORT)
@@ -105,13 +127,19 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     scan_interval = entry.data.get(CONF_SCAN_INTERVAL, DEFAULT_SCAN_INTERVAL)
     register_offset = entry.data.get(CONF_REGISTER_OFFSET, DEFAULT_REGISTER_OFFSET)
 
-    client = U8ModbusClient(host, port, slave)
-    coordinator = U8Coordinator(hass, client, name, scan_interval, register_offset)
+    client = await pool.async_get(hass, host, port)
+    coordinator = U8Coordinator(
+        hass, client, name, slave, scan_interval, register_offset
+    )
 
-    # 首次刷新，确认设备可达
-    await coordinator.async_config_entry_first_refresh()
+    # 首次刷新，确认设备可达；失败时归还连接引用
+    try:
+        await coordinator.async_config_entry_first_refresh()
+    except Exception:
+        await pool.async_release(hass, host, port)
+        raise
 
-    hass.data[DOMAIN][entry.entry_id] = coordinator
+    domain_data[entry.entry_id] = coordinator
 
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
     entry.async_on_unload(entry.add_update_listener(async_reload_entry))
@@ -119,14 +147,18 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
 
 
 async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
-    """卸载集成，关闭连接。"""
+    """卸载集成，释放共享连接引用。"""
     unloaded = await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
     if unloaded:
-        coordinator: U8Coordinator | None = hass.data.get(DOMAIN, {}).pop(
-            entry.entry_id, None
-        )
-        if coordinator is not None:
-            await coordinator.async_close()
+        domain_data = hass.data.get(DOMAIN, {})
+        domain_data.pop(entry.entry_id, None)
+        pool: U8ConnectionPool | None = domain_data.get(POOL_KEY)
+        if pool is not None:
+            await pool.async_release(
+                hass,
+                entry.data[CONF_HOST],
+                entry.data.get(CONF_PORT, DEFAULT_PORT),
+            )
     return unloaded
 
 
