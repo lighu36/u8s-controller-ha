@@ -1,0 +1,35 @@
+name: Tests
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  pytest:
+    name: pytest (pymodbus ${{ matrix.pymodbus }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        # 覆盖兼容层声明的三个关键区间：旧版 / count 变 keyword-only 版 / device_id 版
+        pymodbus: ["3.6.9", "3.8.6", "3.16.2"]
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install pytest "pymodbus==${{ matrix.pymodbus }}"
+
+      - name: Show pymodbus version
+        run: python -c "import pymodbus; print(pymodbus.__version__)"
+
+      - name: Run tests
+        run: pytest -q tests
