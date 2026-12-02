@@ -1,0 +1,37 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "U8S Floor-Cooling Thermostat",
+        "description": "Enter the Modbus TCP gateway address and the slave IDs of your 8 devices.",
+        "data": {
+          "host": "Gateway IP / Host",
+          "port": "Modbus TCP port",
+          "slave_ids": "Slave IDs (comma separated, e.g. 1,2,3,4,5,6,7,8)",
+          "scan_interval": "Poll interval (seconds)"
+        }
+      }
+    },
+    "error": {
+      "cannot_connect": "Cannot connect. Check IP/port and gateway settings.",
+      "invalid_slave_ids": "Invalid slave IDs (1-247, comma separated).",
+      "unknown": "Unknown error"
+    },
+    "abort": {
+      "already_configured": "This gateway is already configured."
+    }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "U8S Options",
+        "data": {
+          "host": "网关 IP / 主机",
+          "port": "Modbus TCP 端口",
+          "slave_ids": "从站地址（逗号分隔）",
+          "scan_interval": "轮询间隔（秒）"
+        }
+      }
+    }
+  }
+}
