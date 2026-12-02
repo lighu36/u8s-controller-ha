@@ -2,10 +2,34 @@
   <img src="assets/logo.png" alt="okonoff" width="300">
 </p>
 
-# U8 系列地冷控制器 · Home Assistant 插件（Modbus TCP）
+# U8 系列地冷控制器 · Home Assistant 集成（Modbus TCP）
 
 基于《控制器通讯协议.xlsx》（型号 U8Swifi-HDYH1 / U8S-DP）编写的 Home Assistant 自定义集成。
 通过一个 Modbus TCP 网关/串口服务器接入控制器，支持**一次配置 8 台设备**，每台设备独立连接与轮询。
+
+<p align="left">
+  <a href="https://github.com/lighu36/u8s-controller-ha/actions/workflows/hassfest.yml"><img src="https://github.com/lighu36/u8s-controller-ha/actions/workflows/hassfest.yml/badge.svg" alt="hassfest"></a>
+  <a href="https://github.com/lighu36/u8s-controller-ha/actions/workflows/hacs.yml"><img src="https://github.com/lighu36/u8s-controller-ha/actions/workflows/hacs.yml/badge.svg" alt="HACS"></a>
+  <a href="https://github.com/lighu36/u8s-controller-ha/actions/workflows/tests.yml"><img src="https://github.com/lighu36/u8s-controller-ha/actions/workflows/tests.yml/badge.svg" alt="Tests"></a>
+  <img src="https://img.shields.io/github/v/release/lighu36/u8s-controller-ha" alt="Release">
+  <img src="https://img.shields.io/github/license/lighu36/u8s-controller-ha" alt="License">
+</p>
+
+---
+
+## 目录
+
+- [1. 功能概览](#1-功能概览)
+- [2. 安装](#2-安装)
+- [3. 设备配置](#3-设备配置)
+- [4. 关键配置：寄存器地址映射](#4-关键配置寄存器地址映射-register_offset)
+- [5. 寄存器对照表](#5-寄存器对照表完整)
+- [6. 通讯细节](#6-通讯细节)
+- [7. 故障排查](#7-故障排查)
+- [8. 已知限制](#8-已知限制)
+- [9. 兼容性](#9-兼容性)
+- [10. 开发与测试](#10-开发与测试)
+- [11. 许可证](#11-许可证)
 
 ---
 
@@ -19,6 +43,8 @@
 | `number` | 控温带宽、二级制热带宽、外置传感器温度、露点提前量、湿度保护、风盘带宽、大温差、背光亮度 | 6, 7, 12, 13, 15, 16, 18, 11(低字节) |
 | `select` | 工作模式（6 种）、防结露保护模式、低温保护、待机背光状态 | 2, 14, 17, 11(高字节) |
 | `switch` | 风机受控、掉电记忆、键盘锁 | 5, 8, 10 |
+
+每台控制器会生成 **1 个设备**，其下挂载上述 6 类共 **31 个实体**（climate 1 + sensor 4 + binary_sensor 11 + number 8 + select 4 + switch 3）。
 
 ### 关于「工作模式」与 climate 的分工
 
@@ -36,20 +62,23 @@ Home Assistant 的 `HVACMode` 没有对应取值。因此：
 
 ### 方式 A：通过 HACS 自定义仓库（推荐）
 
-本仓库已符合 [HACS](https://hacs.xyz/) 自定义仓库规范（含 `hacs.json`、`info.md`）：
+本仓库已符合 [HACS](https://hacs.xyz/) 自定义仓库规范（含 `hacs.json`、`info.md`、`branding/` 图标）：
 
 1. 在 Home Assistant 中打开 **HACS → 集成 → 右上角 ⋮ → 自定义仓库**。
-2. 仓库地址填写本仓库 URL，类别选择 **集成（Integration）**，添加。
-3. 在 HACS 集成列表搜索 `U8 Controller`，点击下载并重启 Home Assistant。
-4. 之后按第 3 节配置设备即可。
+2. 仓库地址填写 `https://github.com/lighu36/u8s-controller-ha`，类别选择 **集成（Integration）**，添加。
+3. 在 HACS 集成列表搜索 `U8 Controller`，点击下载。
+4. 重启 Home Assistant，然后按第 3 节添加设备。
 
 ### 方式 B：手动复制
 
 1. 将本仓库的 `custom_components/u8s_controller/` 目录完整复制到 Home Assistant 配置目录下的 `custom_components/` 中：
+
    ```
    <config>/custom_components/u8s_controller/
    ```
+
    最终目录结构应包含：
+
    ```
    u8s_controller/
    ├── __init__.py
@@ -64,18 +93,23 @@ Home Assistant 的 `HVACMode` 没有对应取值。因此：
    ├── select.py
    ├── switch.py
    ├── strings.json
-   ├── translations/zh.json
+   ├── translations/
+   │   ├── en.json
+   │   └── zh.json
    └── branding/
        ├── icon.png       # 集成图标 (256×256)
        └── icon@2x.png    # 高清图标 (512×512)
    ```
+
 2. 重启 Home Assistant。
 3. 通过「设置 → 设备与服务 → 添加集成」搜索 `U8` 添加设备（UI 方式），或在 `configuration.yaml` 中配置（YAML 方式，见下）。
-4. 依赖 `pymodbus>=3.6.0` 会在首次加载时自动安装。
+4. 依赖 `pymodbus` 会在首次加载时自动安装，兼容 3.6 ~ 3.16 全系列（见[兼容性](#9-兼容性)）。
 
 ---
 
-## 3. 8 台设备配置示例（YAML 方式，推荐批量）
+## 3. 设备配置
+
+### YAML 方式（推荐批量）
 
 在 `configuration.yaml` 中加入：
 
@@ -129,6 +163,12 @@ u8s_controller:
 
 保存后重启 Home Assistant。每台设备会生成一个独立设备，包含上表所列全部实体。
 
+### UI 方式
+
+若不想改 YAML，可在「设置 → 设备与服务 → 添加集成」中搜索 `U8`，逐台填写 IP、端口、从站地址添加，重复 8 次即可。
+
+> 添加时集成会先探测设备连通性；若提示无法连接，请先确认网关可达与从站地址正确。
+
 ### 配置参数说明
 
 | 参数 | 必填 | 默认值 | 说明 |
@@ -139,10 +179,6 @@ u8s_controller:
 | `slave` | 否 | `1` | 从站地址 1-247 |
 | `scan_interval` | 否 | `30` | 轮询间隔秒数，范围 5-3600 |
 | `register_offset` | 否 | `-1` | 寄存器地址映射（见下方说明） |
-
-### UI 方式
-
-若不想改 YAML，可在「设置 → 设备与服务 → 添加集成」中搜索 `U8`，逐台填写 IP、端口、从站地址添加。重复 8 次即可。
 
 ---
 
@@ -209,15 +245,22 @@ u8s_controller:
 - 一次读取寄存器 1~24（共 24 个），减少轮询次数。
 - 寄存器 11（背光）高/低字节分别由 `select` 和 `number` 控制，写入时自动保留另一字节。
 - 带缩放的寄存器在写入时自动做反向换算（显示值 ÷ 缩放系数 → 原始整数值）。
-- 所有网络读写均在 executor 中执行，不阻塞 HA 事件循环；写入后自动刷新状态。
+- 所有网络读写均在 executor 中执行，不阻塞 HA 事件循环。
+- 一次操作涉及多个寄存器时（如开机 + 切模式），先顺序写入、结束后**只刷新一次**，
+  避免短时间内触发多次轮询打爆网关。
+- 写入失败会以 `HomeAssistantError` 上报，在界面上给出可读提示而非裸堆栈。
 
 ---
 
 ## 7. 故障排查
 
-- **无法连接**：确认网关 IP/端口、从站地址正确，控制器已上电，TCP 502 端口可达。
-- **能连接但读数错乱**：切换 `register_offset` 为 `0` 再试。
-- **写入无效**：部分设备需写多个寄存器（功能码 16），当前为单寄存器写入；若为个别参数无效，请查阅设备具体实现的写指令要求。
+| 现象 | 排查方向 |
+| --- | --- |
+| 无法连接 | 确认网关 IP/端口、从站地址正确，控制器已上电，TCP 502 端口可达 |
+| 能连接但读数错乱 | 切换 `register_offset` 为 `0` 再试 |
+| 写入无效 | 部分设备需功能码 16 批量写入，当前仅支持 06 单寄存器写入 |
+| 只有部分设备在线 | 网关并发连接数不足，见[已知限制](#8-已知限制) |
+| 日志出现 pymodbus 相关 TypeError | 升级到 v1.1.0 及以上版本 |
 
 ---
 
@@ -231,19 +274,53 @@ u8s_controller:
 - **寄存器映射依赖 `register_offset`**。不同固件的 1-based / 0-based 编址不一致，
   读数异常时请优先切换该配置。
 - **不做设备发现**：Modbus TCP 无标准发现协议，需手动填写 IP 与从站地址。
+- **无本地推送**：纯轮询模式，状态更新延迟取决于 `scan_interval`。
 
-## 9. 开发与测试
+---
 
-仓库自带轻量测试，不依赖完整 Home Assistant 运行时：
+## 9. 兼容性
+
+集成内置 pymodbus 参数兼容层，运行时自动探测当前版本的从站参数名
+（`device_id` / `slave` / `unit`），因此以下版本均可直接使用：
+
+| pymodbus 版本 | 关键变化 | 状态 |
+| --- | --- | --- |
+| 3.6.x ~ 3.7.x | `count` 可位置传参，从站参数为 `slave` | ✅ 已测试 |
+| 3.8.x ~ 3.15.x | `count` 变为 keyword-only | ✅ 已测试 |
+| 3.16.x 及以上 | `slave` 更名为 `device_id` | ✅ 已测试 |
+
+CI 会针对 3.6.9 / 3.8.6 / 3.16.2 三个版本分别执行测试。
+
+---
+
+## 10. 开发与测试
+
+仓库自带轻量测试，**不依赖完整 Home Assistant 运行时**（测试内注入最小桩）：
 
 ```bash
 pip install pytest pymodbus
 pytest -q tests
 ```
 
-CI 会针对 `pymodbus` 3.6.9 / 3.8.6 / 3.16.2 三个版本分别跑测试，
-以覆盖「从站参数名变更」与「count 变为 keyword-only」两个破坏性变更点。
-另有 `hassfest` 与 `HACS Action` 两个校验工作流。
+测试覆盖：
+
+- 寄存器常量范围与枚举映射的双向一致性
+- pymodbus 参数兼容层（三种签名的假客户端 + 真实签名探测）
+- 写入时的 16 位掩码、异常响应与空响应处理
+
+仓库另有三个 CI 工作流：
+
+| 工作流 | 作用 |
+| --- | --- |
+| `hassfest.yml` | HA 官方校验：manifest 字段、翻译一致性、config flow 匹配 |
+| `hacs.yml` | HACS 官方校验：仓库结构、`hacs.json`、branding |
+| `tests.yml` | 多版本 pymodbus 矩阵测试 |
+
+---
+
+## 11. 许可证
+
+本项目采用 [MIT License](LICENSE)。
 
 ---
 
