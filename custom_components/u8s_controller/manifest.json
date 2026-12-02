@@ -1,0 +1,13 @@
+{
+  "domain": "u8s_controller",
+  "name": "U8 系列地冷控制器 (Modbus TCP)",
+  "codeowners": [],
+  "config_flow": true,
+  "dependencies": [],
+  "documentation": "https://www.workbuddy.cn/",
+  "integration_type": "device",
+  "iot_class": "local_polling",
+  "issue_tracker": "",
+  "requirements": ["pymodbus>=3.6.0"],
+  "version": "1.0.0"
+}
