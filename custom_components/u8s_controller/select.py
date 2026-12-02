@@ -15,25 +15,38 @@ from .const import (
     ANTI_COND_TO_VALUE,
     BACKLIGHT_STANDBY_TO_VALUE,
     DOMAIN,
+    LOW_TEMP_PROTECT_TO_VALUE,
     MANUFACTURER,
+    MODE_TO_VALUE,
     MODEL,
     REG_ANTI_CONDENSATION,
     REG_BACKLIGHT,
-    VALUE_TO_ANTI_COND,
-    VALUE_TO_BACKLIGHT_STANDBY,
+    REG_LOW_TEMP_PROTECT,
+    REG_MODE,
 )
 from .coordinator import U8Coordinator
 
 
 @dataclass(frozen=True)
 class U8SelectDescription(SelectEntityDescription):
-    """枚举参数描述。"""
+    """枚举参数描述。
+
+    byte: 0=低字节, 1=高字节, None=整个寄存器（用于高低字节共用的寄存器）。
+    """
 
     reg: int = 0
-    options_map: dict = None  # type: ignore[assignment]
+    options_map: dict[str, int] | None = None
+    byte: int | None = None
 
 
 SELECTS: tuple[U8SelectDescription, ...] = (
+    U8SelectDescription(
+        key="work_mode",
+        name="工作模式",
+        reg=REG_MODE,
+        options=list(MODE_TO_VALUE.keys()),
+        options_map=MODE_TO_VALUE,
+    ),
     U8SelectDescription(
         key="anti_condensation",
         name="防结露保护模式",
@@ -45,8 +58,16 @@ SELECTS: tuple[U8SelectDescription, ...] = (
         key="backlight_standby",
         name="待机背光状态",
         reg=REG_BACKLIGHT,
+        byte=1,
         options=list(BACKLIGHT_STANDBY_TO_VALUE.keys()),
         options_map=BACKLIGHT_STANDBY_TO_VALUE,
+    ),
+    U8SelectDescription(
+        key="low_temp_protect",
+        name="低温保护",
+        reg=REG_LOW_TEMP_PROTECT,
+        options=list(LOW_TEMP_PROTECT_TO_VALUE.keys()),
+        options_map=LOW_TEMP_PROTECT_TO_VALUE,
     ),
 )
 
@@ -58,9 +79,10 @@ async def async_setup_entry(
     async_add_entities(U8Select(coordinator, entry, desc) for desc in SELECTS)
 
 
-class U8Select(CoordinatorEntity, SelectEntity):
+class U8Select(CoordinatorEntity[U8Coordinator], SelectEntity):
     """U8 枚举型可配置参数。"""
 
+    _attr_has_entity_name = True
     entity_description: U8SelectDescription
 
     def __init__(
@@ -71,7 +93,7 @@ class U8Select(CoordinatorEntity, SelectEntity):
     ) -> None:
         super().__init__(coordinator)
         self.entity_description = description
-        self._attr_name = f"{coordinator.device_name} {description.name}"
+        self._attr_name = description.name
         self._attr_unique_id = f"{entry.entry_id}_{description.key}"
         self._attr_device_info = DeviceInfo(
             identifiers={(DOMAIN, entry.entry_id)},
@@ -80,23 +102,38 @@ class U8Select(CoordinatorEntity, SelectEntity):
             model=MODEL,
         )
 
+    def _raw(self) -> int | None:
+        value = (self.coordinator.data or {}).get(self.entity_description.reg)
+        if value is None:
+            return None
+        if self.entity_description.byte == 0:
+            return value & 0xFF
+        if self.entity_description.byte == 1:
+            return (value >> 8) & 0xFF
+        return value
+
     @property
     def current_option(self) -> str | None:
-        raw = (self.coordinator.data or {}).get(self.entity_description.reg)
-        if raw is None:
-            return None
-        if self.entity_description.reg == REG_BACKLIGHT:
-            raw = (raw >> 8) & 0xFF
-            return VALUE_TO_BACKLIGHT_STANDBY.get(raw)
-        return VALUE_TO_ANTI_COND.get(raw)
+        raw = self._raw()
+        options_map = self.entity_description.options_map or {}
+        for label, value in options_map.items():
+            if value == raw:
+                return label
+        return None
 
     async def async_select_option(self, option: str) -> None:
-        value = self.entity_description.options_map.get(option)
+        options_map = self.entity_description.options_map or {}
+        value = options_map.get(option)
         if value is None:
             return
-        if self.entity_description.reg == REG_BACKLIGHT:
-            current = (self.coordinator.data or {}).get(REG_BACKLIGHT, 0) or 0
-            combined = ((value & 0xFF) << 8) | (current & 0xFF)
-            await self.coordinator.async_write(REG_BACKLIGHT, combined)
+        desc = self.entity_description
+        if desc.byte is not None:
+            # 高低字节共用寄存器：保留另一字节
+            current = (self.coordinator.data or {}).get(desc.reg, 0) or 0
+            if desc.byte == 0:
+                combined = (current & 0xFF00) | (value & 0xFF)
+            else:
+                combined = ((value & 0xFF) << 8) | (current & 0xFF)
+            await self.coordinator.async_write(desc.reg, combined)
         else:
-            await self.coordinator.async_write(self.entity_description.reg, value)
+            await self.coordinator.async_write(desc.reg, value)

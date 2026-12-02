@@ -23,7 +23,6 @@ from .const import (
     REG_EXT_SENSOR,
     REG_FAN_COIL_BAND,
     REG_HUMIDITY_PROTECT,
-    REG_LOW_TEMP_PROTECT,
     REG_SECOND_HEAT_BAND,
 )
 from .coordinator import U8Coordinator
@@ -104,16 +103,6 @@ NUMBERS: tuple[U8NumberDescription, ...] = (
         native_unit_of_measurement=UnitOfTemperature.CELSIUS,
     ),
     U8NumberDescription(
-        key="low_temp_protect",
-        name="低温保护",
-        reg=REG_LOW_TEMP_PROTECT,
-        scale=1.0,
-        native_min_value=0,
-        native_max_value=10,
-        native_step=1,
-        native_unit_of_measurement=UnitOfTemperature.CELSIUS,
-    ),
-    U8NumberDescription(
         key="big_temp_diff",
         name="大温差同时启动",
         reg=REG_BIG_TEMP_DIFF,
@@ -144,9 +133,10 @@ async def async_setup_entry(
     async_add_entities(U8Number(coordinator, entry, desc) for desc in NUMBERS)
 
 
-class U8Number(CoordinatorEntity, NumberEntity):
+class U8Number(CoordinatorEntity[U8Coordinator], NumberEntity):
     """U8 数值型可配置参数。"""
 
+    _attr_has_entity_name = True
     entity_description: U8NumberDescription
 
     def __init__(
@@ -157,7 +147,7 @@ class U8Number(CoordinatorEntity, NumberEntity):
     ) -> None:
         super().__init__(coordinator)
         self.entity_description = description
-        self._attr_name = f"{coordinator.device_name} {description.name}"
+        self._attr_name = description.name
         self._attr_unique_id = f"{entry.entry_id}_{description.key}"
         self._attr_device_info = DeviceInfo(
             identifiers={(DOMAIN, entry.entry_id)},

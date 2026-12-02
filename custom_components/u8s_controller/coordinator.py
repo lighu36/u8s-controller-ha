@@ -8,32 +8,43 @@
 from __future__ import annotations
 
 import asyncio
+import inspect
 import logging
 from datetime import timedelta
 from typing import Any
 
 from homeassistant.core import HomeAssistant
+from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 
-from .const import (
-    DEFAULT_PORT,
-    DEFAULT_SLAVE,
-    READ_END_REG,
-    READ_START_REG,
-)
+from .const import READ_END_REG, READ_START_REG
 
 _LOGGER = logging.getLogger(__name__)
 
 
 class U8ModbusClient:
-    """对 pymodbus ModbusTcpClient 的轻量封装，兼容 2.x/3.x 关键字差异。"""
+    """对 pymodbus ModbusTcpClient 的轻量封装。
+
+    pymodbus 各版本之间从站参数名变过多次，这里做运行时探测以保持兼容：
+
+    ============  ==================  ==========================
+    版本           从站参数            说明
+    ============  ==================  ==========================
+    2.x            unit               旧接口
+    3.6 ~ 3.15     slave              3.8 起 count 变为 keyword-only
+    3.16+          device_id          slave 参数已移除
+    ============  ==================  ==========================
+
+    由于 3.8 起 ``count`` 为 keyword-only，本模块所有调用一律使用关键字传参。
+    """
 
     def __init__(self, host: str, port: int, slave: int, timeout: int = 5) -> None:
         self._host = host
         self._port = port
         self._slave = slave
         self._timeout = timeout
-        self._client = None
+        self._client: Any = None
+        self._slave_param = "slave"
         self._init_client()
 
     def _init_client(self) -> None:
@@ -46,46 +57,70 @@ class U8ModbusClient:
         self._client = ModbusTcpClient(
             self._host, port=self._port, timeout=self._timeout
         )
-        # 关闭自动重连导致的日志噪声，改为手动管理连接
-        if hasattr(self._client, "connect"):
-            pass
+        self._slave_param = self._detect_slave_param()
 
-    def _slave_kwargs(self) -> dict:
-        """生成从站地址关键字（3.x 用 slave，2.x 用 unit）。"""
-        return {"slave": self._slave}
+    def _detect_slave_param(self) -> str:
+        """探测当前 pymodbus 版本使用的从站地址参数名。"""
+        for name in ("device_id", "slave", "unit"):
+            try:
+                params = inspect.signature(
+                    self._client.read_holding_registers
+                ).parameters
+            except (TypeError, ValueError):  # pragma: no cover - 动态签名
+                break
+            if name in params:
+                return name
+        return "slave"
+
+    @property
+    def _slave_kwargs(self) -> dict[str, int]:
+        """按探测结果生成从站地址关键字参数。"""
+        return {self._slave_param: self._slave}
 
     def _connect(self) -> None:
-        """建立连接；已连接则跳过。"""
+        """建立连接；已连接则直接返回。"""
         if self._client is None:
             self._init_client()
-        if not self._client.connect():
+        try:
+            connected = self._client.connect()
+        except Exception as exc:  # noqa: BLE001 - pymodbus 抛自家异常
+            self.close()
+            raise ConnectionError(
+                f"无法连接 {self._host}:{self._port} (slave={self._slave}): {exc}"
+            ) from exc
+        if not connected:
+            self.close()
             raise ConnectionError(
                 f"无法连接 {self._host}:{self._port} (slave={self._slave})"
             )
 
+    @staticmethod
+    def _is_error(result: Any) -> bool:
+        """判断响应是否为 Modbus 异常响应。"""
+        if result is None:
+            return True
+        checker = getattr(result, "isError", None)
+        if callable(checker):
+            return bool(checker())
+        return False
+
     def read_holding(self, address: int, count: int) -> list[int]:
         """读取保持寄存器，返回寄存器值列表。"""
         self._connect()
-        kwargs = self._slave_kwargs()
-        try:
-            result = self._client.read_holding_registers(address, count, **kwargs)
-        except TypeError:  # pymodbus 2.x 使用 unit
-            result = self._client.read_holding_registers(address, count, unit=self._slave)
-        if result is None or getattr(result, "isError", lambda: True)():
+        result = self._client.read_holding_registers(
+            address, count=count, **self._slave_kwargs
+        )
+        if self._is_error(result):
             raise ConnectionError(f"读取寄存器 {address} 失败: {result}")
         return list(result.registers)
 
     def write_register(self, address: int, value: int) -> None:
         """写单个保持寄存器（功能码 06）。"""
         self._connect()
-        kwargs = self._slave_kwargs()
-        try:
-            result = self._client.write_register(address, value & 0xFFFF, **kwargs)
-        except TypeError:  # pymodbus 2.x 使用 unit
-            result = self._client.write_register(
-                address, value & 0xFFFF, unit=self._slave
-            )
-        if result is None or getattr(result, "isError", lambda: True)():
+        result = self._client.write_register(
+            address, value & 0xFFFF, **self._slave_kwargs
+        )
+        if self._is_error(result):
             raise ConnectionError(f"写寄存器 {address}={value} 失败: {result}")
 
     def close(self) -> None:
@@ -146,10 +181,11 @@ class U8Coordinator(DataUpdateCoordinator[dict[int, int]]):
             data[reg] = int(value)
         return data
 
-    async def async_write(self, reg: int, value: int) -> None:
-        """写单个寄存器并刷新数据。
+    async def async_write(self, reg: int, value: int, refresh: bool = True) -> None:
+        """写单个寄存器。
 
         reg 为协议寄存器号，value 为原始 16 位整数（缩放前的协议值）。
+        refresh=False 时不立即刷新，便于一次操作写入多个寄存器后再统一刷新。
         """
         address = self._to_address(reg)
         async with self._write_lock:
@@ -158,16 +194,21 @@ class U8Coordinator(DataUpdateCoordinator[dict[int, int]]):
                     self.client.write_register, address, value
                 )
             except Exception as exc:  # noqa: BLE001
-                raise HomeAssistantErrorWrite(
+                raise HomeAssistantError(
                     f"写入 {self.device_name} 寄存器 {reg} 失败: {exc}"
                 ) from exc
-        # 写入成功后立即刷新状态
+        if refresh:
+            await self.async_request_refresh()
+
+    async def async_write_many(self, values: dict[int, int]) -> None:
+        """依次写入多个寄存器，结束后只刷新一次。
+
+        values: {寄存器号: 原始值}
+        """
+        for reg, value in values.items():
+            await self.async_write(reg, value, refresh=False)
         await self.async_request_refresh()
 
     async def async_close(self) -> None:
         """关闭连接。"""
         await self.hass.async_add_executor_job(self.client.close)
-
-
-class HomeAssistantErrorWrite(Exception):
-    """写入失败异常，供实体层捕获并提示用户。"""

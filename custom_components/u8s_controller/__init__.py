@@ -122,8 +122,11 @@ async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     """卸载集成，关闭连接。"""
     unloaded = await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
     if unloaded:
-        coordinator: U8Coordinator = hass.data[DOMAIN].pop(entry.entry_id)
-        await coordinator.async_close()
+        coordinator: U8Coordinator | None = hass.data.get(DOMAIN, {}).pop(
+            entry.entry_id, None
+        )
+        if coordinator is not None:
+            await coordinator.async_close()
     return unloaded
 
 

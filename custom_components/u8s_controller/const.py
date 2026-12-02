@@ -87,21 +87,6 @@ MODE_TO_VALUE = {
 }
 VALUE_TO_MODE = {v: k for k, v in MODE_TO_VALUE.items()}
 
-# 工作模式 -> HA HVACMode（用于 climate 的 hvac_mode 表达）
-MODE_TO_HVAC = {
-    MODE_HEAT: "heat",
-    MODE_COOL: "cool",
-    MODE_FAN: "fan_only",
-    MODE_FLOOR_HEAT: "heat",
-    MODE_HEAT_FLOOR: "heat",
-    MODE_COOL_FLOOR: "cool",
-}
-HVAC_TO_MODE = {
-    "heat": MODE_HEAT,
-    "cool": MODE_COOL,
-    "fan_only": MODE_FAN,
-}
-
 # ---- 风速 (REG_FAN_SPEED) ----
 FAN_AUTO = 0                  # 自动风
 FAN_ULTRA_LOW = 1             # 超低速风
@@ -119,6 +104,20 @@ FAN_TO_VALUE = {
     "超高速": FAN_ULTRA_HIGH,
 }
 VALUE_TO_FAN = {v: k for k, v in FAN_TO_VALUE.items()}
+
+# ---- 低温保护 (REG_LOW_TEMP_PROTECT) ----
+# 协议为 0=禁用 / 3~10℃，1~2 为非法值，故用 select 而非 number 暴露。
+LOW_TEMP_PROTECT_TO_VALUE = {
+    "禁用": 0,
+    "3℃": 3,
+    "4℃": 4,
+    "5℃": 5,
+    "6℃": 6,
+    "7℃": 7,
+    "8℃": 8,
+    "9℃": 9,
+    "10℃": 10,
+}
 
 # ---- 防结露保护模式 (REG_ANTI_CONDENSATION) ----
 ANTI_COND_TO_VALUE = {

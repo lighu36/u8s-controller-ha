@@ -20,12 +20,5 @@
     "abort": {
       "already_configured": "该设备已添加。"
     }
-  },
-  "entity": {
-    "climate": {
-      "u8": {
-        "name": "U8 温控器"
-      }
-    }
   }
 }

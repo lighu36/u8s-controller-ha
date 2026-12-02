@@ -20,6 +20,7 @@ from .const import (
     DEFAULT_SCAN_INTERVAL,
     DEFAULT_SLAVE,
     DOMAIN,
+    READ_START_REG,
 )
 from .coordinator import U8Coordinator, U8ModbusClient
 
@@ -66,20 +67,25 @@ class U8ConfigFlow(ConfigFlow, domain=DOMAIN):
         if user_input is not None:
             host = user_input[CONF_HOST]
             slave = user_input.get(CONF_SLAVE, DEFAULT_SLAVE)
-            await self.async_set_unique_id(f"{host}:{slave}")
-            self._abort_if_unique_id_configured()
+            register_offset = user_input.get(
+                CONF_REGISTER_OFFSET, DEFAULT_REGISTER_OFFSET
+            )
 
-            # 连通性校验
+            # 连通性校验（按用户选择的寄存器映射探测，避免 1:1 映射被误判）
             client = U8ModbusClient(
                 host,
                 user_input.get(CONF_PORT, DEFAULT_PORT),
                 slave,
             )
-            ok = await self.hass.async_add_executor_job(self._try_connect, client)
+            ok = await self.hass.async_add_executor_job(
+                self._try_connect, client, register_offset
+            )
             await self.hass.async_add_executor_job(client.close)
             if not ok:
                 errors["base"] = "cannot_connect"
             else:
+                await self.async_set_unique_id(f"{host}:{slave}")
+                self._abort_if_unique_id_configured()
                 title = user_input.get(CONF_NAME) or f"U8 {host}"
                 return self.async_create_entry(title=title, data=user_input)
 
@@ -100,10 +106,10 @@ class U8ConfigFlow(ConfigFlow, domain=DOMAIN):
         return self.async_create_entry(title=title, data=dict(user_input))
 
     @staticmethod
-    def _try_connect(client: U8ModbusClient) -> bool:
-        """同步探测设备是否可读。"""
+    def _try_connect(client: U8ModbusClient, register_offset: int) -> bool:
+        """同步探测设备是否可读（地址遵循 register_offset）。"""
         try:
-            values = client.read_holding(0, 1)
+            values = client.read_holding(READ_START_REG + register_offset, 1)
             return bool(values)
         except Exception:  # noqa: BLE001
             return False

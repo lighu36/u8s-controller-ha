@@ -71,9 +71,10 @@ async def async_setup_entry(
     )
 
 
-class U8BinarySensor(CoordinatorEntity, BinarySensorEntity):
+class U8BinarySensor(CoordinatorEntity[U8Coordinator], BinarySensorEntity):
     """从单个寄存器位派生的二值传感器。"""
 
+    _attr_has_entity_name = True
     entity_description: U8BinarySensorDescription
 
     def __init__(
@@ -84,7 +85,7 @@ class U8BinarySensor(CoordinatorEntity, BinarySensorEntity):
     ) -> None:
         super().__init__(coordinator)
         self.entity_description = description
-        self._attr_name = f"{coordinator.device_name} {description.name}"
+        self._attr_name = description.name
         self._attr_unique_id = f"{entry.entry_id}_{description.key}"
         self._attr_device_info = DeviceInfo(
             identifiers={(DOMAIN, entry.entry_id)},
