@@ -60,7 +60,9 @@ CONFIG_SCHEMA = vol.Schema(
     {
         DOMAIN: vol.Schema(
             {
-                vol.Required("devices"): vol.All(cv.ensure_list, [DEVICE_SCHEMA]),
+                vol.Optional("devices", default=[]): vol.All(
+                    cv.ensure_list, [DEVICE_SCHEMA]
+                ),
             }
         )
     },
@@ -77,6 +79,7 @@ def _async_get_pool(hass: HomeAssistant) -> U8ConnectionPool:
 
     pool = U8ConnectionPool()
     domain_data[POOL_KEY] = pool
+    _LOGGER.debug("初始化 U8 连接池")
 
     async def _async_close_pool(_event: Event) -> None:
         await pool.async_close_all(hass)
@@ -97,14 +100,28 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
         return True
 
     for device in devices:
-        # 若已有相同 host/slave 的 entry 则跳过，避免重复添加
-        existing = any(
-            e.data.get(CONF_HOST) == device[CONF_HOST]
-            and e.data.get(CONF_SLAVE) == device[CONF_SLAVE]
-            for e in hass.config_entries.async_entries(DOMAIN)
+        existing = next(
+            (
+                e
+                for e in hass.config_entries.async_entries(DOMAIN)
+                if e.data.get(CONF_HOST) == device[CONF_HOST]
+                and e.data.get(CONF_SLAVE) == device[CONF_SLAVE]
+            ),
+            None,
         )
-        if existing:
+
+        if existing is not None:
+            # YAML 内容有变化时同步到 config entry（会自动触发重载）
+            new_data = dict(device)
+            if dict(existing.data) != new_data:
+                _LOGGER.info("YAML 配置变更，更新 %s", existing.title)
+                hass.config_entries.async_update_entry(
+                    existing,
+                    data=new_data,
+                    title=device.get(CONF_NAME) or f"U8 {device[CONF_HOST]}",
+                )
             continue
+
         hass.async_create_task(
             hass.config_entries.flow.async_init(
                 DOMAIN,

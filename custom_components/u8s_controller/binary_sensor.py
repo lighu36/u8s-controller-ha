@@ -41,16 +41,17 @@ def _build_descriptions() -> list[U8BinarySensorDescription]:
         descs.append(
             U8BinarySensorDescription(
                 key=f"relay_bit{bit}",
-                name=f"继电器.{label}",
+                name=f"继电器-{label}",
                 reg=REG_RELAY_STATUS,
                 bit=bit,
+                device_class=BinarySensorDeviceClass.RUNNING,
             )
         )
     for bit, label in ERROR_BITS.items():
         descs.append(
             U8BinarySensorDescription(
                 key=f"error_bit{bit}",
-                name=f"故障.{label}",
+                name=f"故障-{label}",
                 reg=REG_ERROR_FLAGS,
                 bit=bit,
                 device_class=BinarySensorDeviceClass.PROBLEM,

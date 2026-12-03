@@ -1,7 +1,7 @@
 {
   "name": "U8 Controller (Modbus TCP)",
   "render_readme": true,
-  "homeassistant": "2023.8.0",
+  "homeassistant": "2024.4.0",
   "content_in_root": false,
   "zip_release": false
 }

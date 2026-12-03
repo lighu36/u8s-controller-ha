@@ -22,7 +22,7 @@ from .const import (
     DOMAIN,
     READ_START_REG,
 )
-from .coordinator import U8Coordinator, U8ModbusClient
+from .coordinator import U8ModbusClient
 
 
 def _build_schema(defaults: dict[str, Any]) -> vol.Schema:
@@ -92,6 +92,46 @@ class U8ConfigFlow(ConfigFlow, domain=DOMAIN):
             step_id="user", data_schema=_build_schema(user_input or {}), errors=errors
         )
 
+    async def async_step_reconfigure(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        """重新配置已有设备（IP / 端口 / 485 地址 / 轮询间隔等）。"""
+        entry = self._get_reconfigure_entry()
+        errors: dict[str, str] = {}
+
+        if user_input is not None:
+            host = user_input[CONF_HOST]
+            slave = user_input.get(CONF_SLAVE, DEFAULT_SLAVE)
+            register_offset = user_input.get(
+                CONF_REGISTER_OFFSET, DEFAULT_REGISTER_OFFSET
+            )
+
+            client = U8ModbusClient(
+                host,
+                user_input.get(CONF_PORT, DEFAULT_PORT),
+            )
+            ok = await self.hass.async_add_executor_job(
+                self._try_connect, client, register_offset, slave
+            )
+            await self.hass.async_add_executor_job(client.close)
+
+            if not ok:
+                errors["base"] = "cannot_connect"
+            else:
+                await self.async_set_unique_id(f"{host}:{slave}")
+                self._abort_if_unique_id_configured(updates=user_input)
+                return self.async_update_reload_and_abort(
+                    entry,
+                    data_updates=user_input,
+                    title=user_input.get(CONF_NAME) or f"U8 {host}",
+                )
+
+        return self.async_show_form(
+            step_id="reconfigure",
+            data_schema=_build_schema({**dict(entry.data), **(user_input or {})}),
+            errors=errors,
+        )
+
     async def async_step_import(
         self, user_input: dict[str, Any] | None = None
     ) -> ConfigFlowResult:
@@ -114,7 +154,3 @@ class U8ConfigFlow(ConfigFlow, domain=DOMAIN):
             return bool(values)
         except Exception:  # noqa: BLE001
             return False
-
-
-class U8OptionsFlowHandler:
-    """预留：选项流（当前无需修改项，保留接口）。"""

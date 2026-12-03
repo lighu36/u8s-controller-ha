@@ -144,7 +144,9 @@ class U8Climate(CoordinatorEntity[U8Coordinator], ClimateEntity):
         temp = kwargs.get(ATTR_TEMPERATURE)
         if temp is None:
             return
-        await self.coordinator.async_write(REG_TARGET_TEMP, int(round(temp)))
+        # 服务调用可能绕过前端滑块，这里按设备支持范围钳制
+        target = int(round(max(self.min_temp, min(self.max_temp, temp))))
+        await self.coordinator.async_write(REG_TARGET_TEMP, target)
 
     async def async_set_fan_mode(self, fan_mode: str) -> None:
         if fan_mode in FAN_TO_VALUE:

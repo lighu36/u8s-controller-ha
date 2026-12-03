@@ -14,6 +14,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import inspect
 import logging
 import threading
@@ -139,10 +140,8 @@ class U8ModbusClient:
     def close(self) -> None:
         """关闭连接。"""
         if self._client is not None:
-            try:
+            with contextlib.suppress(Exception):
                 self._client.close()
-            except Exception:  # noqa: BLE001
-                pass
             self._client = None
 
 
@@ -272,6 +271,3 @@ class U8Coordinator(DataUpdateCoordinator[dict[int, int]]):
             await self.async_write(reg, value, refresh=False)
         await self.async_request_refresh()
 
-    async def async_close(self) -> None:
-        """关闭连接（仅用于独立连接场景，共享连接请用连接池释放）。"""
-        await self.hass.async_add_executor_job(self.client.close)

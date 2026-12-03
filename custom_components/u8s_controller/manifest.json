@@ -1,13 +1,20 @@
 {
   "domain": "u8s_controller",
   "name": "U8 系列地冷控制器 (Modbus TCP)",
-  "codeowners": ["@lighu36"],
+  "codeowners": [
+    "@lighu36"
+  ],
   "config_flow": true,
   "dependencies": [],
   "documentation": "https://github.com/lighu36/u8s-controller-ha",
   "integration_type": "device",
   "iot_class": "local_polling",
   "issue_tracker": "https://github.com/lighu36/u8s-controller-ha/issues",
-  "requirements": ["pymodbus>=3.6.0"],
-  "version": "1.2.0"
+  "requirements": [
+    "pymodbus>=3.6.0,<4.0.0"
+  ],
+  "version": "1.3.0",
+  "loggers": [
+    "pymodbus"
+  ]
 }

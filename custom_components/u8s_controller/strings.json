@@ -12,13 +12,26 @@
           "scan_interval": "Polling interval (seconds)",
           "register_offset": "Register address mapping"
         }
+      },
+      "reconfigure": {
+        "title": "Reconfigure U8 Controller",
+        "description": "Update the connection settings for this controller.",
+        "data": {
+          "name": "Device name",
+          "host": "IP address or hostname",
+          "port": "Modbus TCP port",
+          "slave": "Slave address (1-247)",
+          "scan_interval": "Polling interval (seconds)",
+          "register_offset": "Register address mapping"
+        }
       }
     },
     "error": {
       "cannot_connect": "Failed to connect. Check IP, port, slave address and network."
     },
     "abort": {
-      "already_configured": "This device is already configured."
+      "already_configured": "This device is already configured.",
+      "reconfigure_successful": "Reconfiguration was successful."
     }
   }
 }

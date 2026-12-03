@@ -95,7 +95,7 @@ Home Assistant 的 `HVACMode` 没有对应取值。因此：
    ├── strings.json
    ├── translations/
    │   ├── en.json
-   │   └── zh.json
+   │   └── zh-Hans.json
    └── branding/
        ├── icon.png       # 集成图标 (256×256)
        └── icon@2x.png    # 高清图标 (512×512)
@@ -166,9 +166,12 @@ u8s_controller:
 
 ### UI 方式
 
-若不想改 YAML，可在「设置 → 设备与服务 → 添加集成」中搜索 `U8`，逐台填写 IP、端口、从站地址添加，重复 8 次即可。
+若不想改 YAML，可在「设置 → 设备与服务 → 添加集成」中搜索 `U8`，逐台填写 IP、端口、485 地址添加，重复 8 次即可。
 
 > 添加时集成会先探测设备连通性；若提示无法连接，请先确认网关可达与从站地址正确。
+
+添加完成后，在设备页面右上角菜单里可以选 **重新配置**，直接修改 IP、端口、485 地址、轮询间隔，
+不需要删除设备重加（已配置的实体 ID 与自动化引用都会保留）。
 
 ### 配置参数说明
 
@@ -283,6 +286,8 @@ u8s_controller:
 ---
 
 ## 9. 兼容性
+
+**Home Assistant 最低版本：2024.4.0**（使用了 `ConfigFlowResult`、`async_step_reconfigure` 等新接口）。
 
 集成内置 pymodbus 参数兼容层，运行时自动探测当前版本的从站参数名
 （`device_id` / `slave` / `unit`），因此以下版本均可直接使用：
