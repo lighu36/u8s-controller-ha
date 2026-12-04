@@ -69,7 +69,7 @@ class U8Climate(CoordinatorEntity[U8Coordinator], ClimateEntity):
 
     _attr_has_entity_name = True
     _attr_name = None
-    _attr_temperature_unit = UnitOfTemperature.CELSIUS
+    _attr_native_temperature_unit = UnitOfTemperature.CELSIUS
     _attr_min_temp = 5
     _attr_max_temp = 35
     _attr_target_temperature_step = 1
@@ -131,7 +131,7 @@ class U8Climate(CoordinatorEntity[U8Coordinator], ClimateEntity):
         return VALUE_TO_MODE.get(mode)
 
     @property
-    def current_temperature(self) -> float | None:
+    def native_current_temperature(self) -> float | None:
         raw = self._value(REG_INDOOR_TEMP)
         return None if raw is None else round(raw / 10, 1)
 
@@ -141,7 +141,7 @@ class U8Climate(CoordinatorEntity[U8Coordinator], ClimateEntity):
         return None if raw is None else round(raw / 10, 1)
 
     @property
-    def target_temperature(self) -> float | None:
+    def native_target_temperature(self) -> float | None:
         raw = self._value(REG_TARGET_TEMP)
         return None if raw is None else float(raw)
 
