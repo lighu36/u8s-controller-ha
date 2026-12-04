@@ -121,16 +121,18 @@ class U8ModbusClient:
         sock = getattr(client, "socket", None)
         if sock is None:
             return
+        # 这里的任何失败都不能影响主流程：不同 pymodbus 版本的 socket
+        # 对象可能是原始 socket、封装对象或 None，能力并不一致。
         try:
             sock.setblocking(False)
-            while True:
+            for _ in range(64):  # 上限防止网关持续灌数据时死循环
                 chunk = sock.recv(4096)
                 if not chunk:
                     break
-        except (BlockingIOError, InterruptedError, OSError):
+        except Exception:  # noqa: BLE001 - 清理失败一律忽略
             pass
         finally:
-            with contextlib.suppress(OSError):  # socket 已关闭时忽略
+            with contextlib.suppress(Exception):
                 sock.settimeout(self._timeout)
 
     @staticmethod
