@@ -19,3 +19,6 @@ jobs:
         uses: "hacs/action@main"
         with:
           category: "integration"
+          # brands 需要向 home-assistant/brands 提 PR 审核，新集成普遍先忽略；
+          # 仓库内已提供 custom_components/u8s_controller/brand/icon.png 供 HA 本地显示
+          ignore: "brands"
