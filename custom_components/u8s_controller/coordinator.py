@@ -113,29 +113,53 @@ class U8ModbusClient:
         return False
 
     def read_holding(self, address: int, count: int, slave: int) -> list[int]:
-        """读取指定从站的保持寄存器。"""
+        """读取指定从站的保持寄存器。
+
+        485 总线偶发丢包时 pymodbus 会关闭连接，这里重建连接再试一次，
+        避免单次干扰导致整个实体短暂不可用。
+        """
         with self._lock:
-            self._connect()
-            result = self._client.read_holding_registers(
-                address, count=count, **self._slave_kwargs(slave)
+            last_error: Exception | None = None
+            for attempt in range(2):
+                try:
+                    self._connect()
+                    result = self._client.read_holding_registers(
+                        address, count=count, **self._slave_kwargs(slave)
+                    )
+                    if not self._is_error(result):
+                        return list(result.registers)
+                    last_error = ConnectionError(str(result))
+                except Exception as exc:  # noqa: BLE001 - pymodbus 抛自家异常
+                    last_error = exc
+                # 连接可能已被 pymodbus 关闭，强制丢弃后重连
+                self.close()
+                if attempt == 0:
+                    continue
+            raise ConnectionError(
+                f"读取 {self._host} 从站 {slave} 寄存器 {address} 失败: {last_error}"
             )
-            if self._is_error(result):
-                raise ConnectionError(
-                    f"读取 {self._host} 从站 {slave} 寄存器 {address} 失败: {result}"
-                )
-            return list(result.registers)
 
     def write_register(self, address: int, value: int, slave: int) -> None:
         """写指定从站的单个保持寄存器（功能码 06）。"""
         with self._lock:
-            self._connect()
-            result = self._client.write_register(
-                address, value & 0xFFFF, **self._slave_kwargs(slave)
+            last_error: Exception | None = None
+            for attempt in range(2):
+                try:
+                    self._connect()
+                    result = self._client.write_register(
+                        address, value & 0xFFFF, **self._slave_kwargs(slave)
+                    )
+                    if not self._is_error(result):
+                        return
+                    last_error = ConnectionError(str(result))
+                except Exception as exc:  # noqa: BLE001
+                    last_error = exc
+                self.close()
+                if attempt == 0:
+                    continue
+            raise ConnectionError(
+                f"写入 {self._host} 从站 {slave} 寄存器 {address}={value} 失败: {last_error}"
             )
-            if self._is_error(result):
-                raise ConnectionError(
-                    f"写入 {self._host} 从站 {slave} 寄存器 {address}={value} 失败: {result}"
-                )
 
     def close(self) -> None:
         """关闭连接。"""
@@ -208,7 +232,7 @@ class U8Coordinator(DataUpdateCoordinator[dict[int, int]]):
         super().__init__(
             hass,
             _LOGGER,
-            name=f"U8 {name}",
+            name=name,
             update_interval=timedelta(seconds=scan_interval),
         )
         self.client = client
