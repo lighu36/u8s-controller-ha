@@ -49,10 +49,11 @@ class U8ModbusClient:
     而 pymodbus 的同步客户端不是线程安全的，因此所有读写都用一把锁串行化。
     """
 
-    def __init__(self, host: str, port: int, timeout: int = 5) -> None:
+    def __init__(self, host: str, port: int, timeout: float = 3, retries: int = 1) -> None:
         self._host = host
         self._port = port
         self._timeout = timeout
+        self._retries = retries
         self._client: Any = None
         self._slave_param = "slave"
         self._lock = threading.Lock()
@@ -65,8 +66,13 @@ class U8ModbusClient:
         except ImportError:  # pragma: no cover - 旧版本兜底
             from pymodbus.client.sync import ModbusTcpClient  # pymodbus 2.x
 
+        # 内部重试压低到 1：网关响应错位时快速失败，由外层 close + 重连接管，
+        # 避免 3 次重试 × 超时 累计十几秒才返回
         self._client = ModbusTcpClient(
-            self._host, port=self._port, timeout=self._timeout
+            self._host,
+            port=self._port,
+            timeout=self._timeout,
+            retries=self._retries,
         )
         self._slave_param = self._detect_slave_param()
 
@@ -102,6 +108,31 @@ class U8ModbusClient:
             self.close()
             raise ConnectionError(f"无法连接 {self._host}:{self._port}")
 
+    def _drain_socket(self) -> None:
+        """丢弃 socket 接收缓冲里残留的旧响应。
+
+        塔石这类串口服务器在请求超时后会延迟吐回响应，导致后续请求的
+        transaction_id 对不上（"request ask for transaction_id=1 but got id=3"）。
+        发请求前把缓冲清空可以避免这种错位。
+        """
+        client = self._client
+        if client is None:
+            return
+        sock = getattr(client, "socket", None)
+        if sock is None:
+            return
+        try:
+            sock.setblocking(False)
+            while True:
+                chunk = sock.recv(4096)
+                if not chunk:
+                    break
+        except (BlockingIOError, InterruptedError, OSError):
+            pass
+        finally:
+            with contextlib.suppress(OSError):  # socket 已关闭时忽略
+                sock.settimeout(self._timeout)
+
     @staticmethod
     def _is_error(result: Any) -> bool:
         """判断响应是否为 Modbus 异常响应。"""
@@ -123,6 +154,7 @@ class U8ModbusClient:
             for attempt in range(2):
                 try:
                     self._connect()
+                    self._drain_socket()
                     result = self._client.read_holding_registers(
                         address, count=count, **self._slave_kwargs(slave)
                     )
@@ -146,6 +178,7 @@ class U8ModbusClient:
             for attempt in range(2):
                 try:
                     self._connect()
+                    self._drain_socket()
                     result = self._client.write_register(
                         address, value & 0xFFFF, **self._slave_kwargs(slave)
                     )
