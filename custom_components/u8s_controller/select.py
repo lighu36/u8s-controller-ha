@@ -17,12 +17,10 @@ from .const import (
     DOMAIN,
     LOW_TEMP_PROTECT_TO_VALUE,
     MANUFACTURER,
-    MODE_TO_VALUE,
     MODEL,
     REG_ANTI_CONDENSATION,
     REG_BACKLIGHT,
     REG_LOW_TEMP_PROTECT,
-    REG_MODE,
 )
 from .coordinator import U8Coordinator
 
@@ -40,13 +38,6 @@ class U8SelectDescription(SelectEntityDescription):
 
 
 SELECTS: tuple[U8SelectDescription, ...] = (
-    U8SelectDescription(
-        key="work_mode",
-        name="工作模式",
-        reg=REG_MODE,
-        options=list(MODE_TO_VALUE.keys()),
-        options_map=MODE_TO_VALUE,
-    ),
     U8SelectDescription(
         key="anti_condensation",
         name="防结露保护模式",

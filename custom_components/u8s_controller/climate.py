@@ -1,8 +1,8 @@
 """U8 控制器 climate 平台：开关机、基础冷暖模式、风速、温度设定。
 
-6 种工作模式中的"地暖 / 制热+地暖 / 制冷+地冷"属于设备专有模式，
-Home Assistant 的 HVACMode 没有对应值，因此统一由 select 平台的
-「工作模式」实体控制；本平台只暴露 关 / 制热 / 制冷 / 送风 四种标准模式。
+6 种工作模式全部由本实体的 preset 表达（制热 / 制冷 / 通风 / 地暖 /
+制热+地暖 / 制冷+地冷），hvac_mode 只表达 关 / 制热 / 制冷 / 送风 四个大类。
+设置 preset 会同时写入工作模式寄存器并开机。
 """
 
 from __future__ import annotations
@@ -38,7 +38,9 @@ from .const import (
     REG_MODE,
     REG_POWER,
     REG_TARGET_TEMP,
+    MODE_TO_VALUE,
     VALUE_TO_FAN,
+    VALUE_TO_MODE,
 )
 from .coordinator import U8Coordinator
 
@@ -52,12 +54,6 @@ _MODE_TO_HVAC: dict[int, HVACMode] = {
     MODE_COOL_FLOOR: HVACMode.COOL,
 }
 
-# 切到某个标准 HVAC 模式时，可保留的设备专有模式
-_PRESERVED_MODES: dict[HVACMode, tuple[int, ...]] = {
-    HVACMode.HEAT: (MODE_FLOOR_HEAT, MODE_HEAT_FLOOR),
-    HVACMode.COOL: (MODE_COOL_FLOOR,),
-    HVACMode.FAN_ONLY: (),
-}
 
 
 async def async_setup_entry(
@@ -84,9 +80,11 @@ class U8Climate(CoordinatorEntity[U8Coordinator], ClimateEntity):
         HVACMode.FAN_ONLY,
     ]
     _attr_fan_modes = list(FAN_TO_VALUE.keys())
+    _attr_preset_modes = list(MODE_TO_VALUE.keys())
     _attr_supported_features = (
         ClimateEntityFeature.TARGET_TEMPERATURE
         | ClimateEntityFeature.FAN_MODE
+        | ClimateEntityFeature.PRESET_MODE
         | ClimateEntityFeature.TURN_ON
         | ClimateEntityFeature.TURN_OFF
     )
@@ -126,6 +124,13 @@ class U8Climate(CoordinatorEntity[U8Coordinator], ClimateEntity):
         return VALUE_TO_FAN.get(fan)
 
     @property
+    def preset_mode(self) -> str | None:
+        mode = self._value(REG_MODE)
+        if mode is None:
+            return None
+        return VALUE_TO_MODE.get(mode)
+
+    @property
     def current_temperature(self) -> float | None:
         raw = self._value(REG_INDOOR_TEMP)
         return None if raw is None else round(raw / 10, 1)
@@ -148,6 +153,13 @@ class U8Climate(CoordinatorEntity[U8Coordinator], ClimateEntity):
         target = int(round(max(self.min_temp, min(self.max_temp, temp))))
         await self.coordinator.async_write(REG_TARGET_TEMP, target)
 
+    async def async_set_preset_mode(self, preset_mode: str) -> None:
+        value = MODE_TO_VALUE.get(preset_mode)
+        if value is None:
+            return
+        # 选具体工作模式时一并开机
+        await self.coordinator.async_write_many({REG_POWER: 1, REG_MODE: value})
+
     async def async_set_fan_mode(self, fan_mode: str) -> None:
         if fan_mode in FAN_TO_VALUE:
             await self.coordinator.async_write(REG_FAN_SPEED, FAN_TO_VALUE[fan_mode])
@@ -155,13 +167,6 @@ class U8Climate(CoordinatorEntity[U8Coordinator], ClimateEntity):
     async def async_set_hvac_mode(self, hvac_mode: HVACMode) -> None:
         if hvac_mode == HVACMode.OFF:
             await self.coordinator.async_write(REG_POWER, 0)
-            return
-
-        # 已处于同类模式（含地暖/地冷等专有模式）时，只开机不覆盖工作模式
-        current_mode = self._value(REG_MODE)
-        preserved = _PRESERVED_MODES.get(hvac_mode, ())
-        if current_mode is not None and current_mode in preserved:
-            await self.coordinator.async_write(REG_POWER, 1)
             return
 
         target_mode = {
