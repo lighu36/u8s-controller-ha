@@ -26,7 +26,9 @@ jobs:
       - name: Install dependencies
         run: |
           python -m pip install --upgrade pip
-          pip install pytest "pymodbus==${{ matrix.pymodbus }}"
+          # voluptuous 是 config_flow / __init__ 的硬依赖（HA 运行时自带，
+          # 裸环境里必须显式装，否则 test_platform_imports 会 ImportError）
+          pip install pytest voluptuous "pymodbus==${{ matrix.pymodbus }}"
 
       - name: Show pymodbus version
         run: python -c "import pymodbus; print(pymodbus.__version__)"
