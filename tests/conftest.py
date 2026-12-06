@@ -102,10 +102,27 @@ def _install_homeassistant_stub() -> None:
     def _cv_string(value):
         return str(value)
 
+    def _cv_multi_select(options):
+        """cv.multi_select 的最小实现：只接受 options 里的键，返回 list。"""
+        allowed = set(options)
+
+        def _validator(value):
+            if isinstance(value, (list, tuple, set)):
+                picked = list(value)
+            else:
+                picked = [value]
+            for item in picked:
+                if item not in allowed:
+                    raise vol.Invalid(f"{item} is not a valid option")
+            return picked
+
+        return _validator
+
     config_validation = _mkmod(
         "homeassistant.helpers.config_validation",
         string=_cv_string,
         ensure_list=lambda v: v if isinstance(v, list) else [v],
+        multi_select=_cv_multi_select,
     )
 
     coordinator_mod = _mkmod("homeassistant.helpers.update_coordinator")

@@ -3,18 +3,18 @@
     "step": {
       "user": {
         "title": "Add U8 Controller",
-        "description": "Enter the IP address of the Modbus TCP gateway (serial server). The integration will scan the RS-485 bus and detect slave addresses automatically.",
+        "description": "Enter the IP address of the Modbus TCP gateway (serial server). The integration scans the RS-485 bus and detects all online slave addresses automatically.",
         "data": {
           "host": "Gateway IP address or hostname",
           "port": "Modbus TCP port"
         }
       },
       "pick": {
-        "title": "Select controller",
-        "description": "Scanned {host} and found slave addresses: {slaves}. Pick the one to add. Addresses already added are hidden, so repeat this flow to add the next controller.",
+        "title": "Select controllers",
+        "description": "Scanned {host} and found {count} controller(s): {slaves}. Select all the ones you want to add — they will be created in one go, no need to repeat this flow for each device. Addresses already added are hidden.",
         "data": {
-          "slave": "Slave address (485 address)",
-          "name": "Device name",
+          "slave": "Controllers to add (multi-select)",
+          "name": "Device name (a #address suffix is appended automatically)",
           "scan_interval": "Polling interval (seconds)"
         }
       },
@@ -34,7 +34,8 @@
     "error": {
       "cannot_connect": "Failed to connect. Check IP, port, slave address and network.",
       "no_device_found": "No controller answered on the bus. Check the gateway IP, port and RS-485 wiring.",
-      "all_configured": "All controllers found on this gateway have already been added."
+      "all_configured": "All controllers found on this gateway have already been added.",
+      "no_slave_selected": "Select at least one controller to add."
     },
     "abort": {
       "already_configured": "This device is already configured.",

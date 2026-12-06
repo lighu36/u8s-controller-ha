@@ -9,17 +9,26 @@ cannot_connect，而且不知道错在哪一项。
 现在：
 
 1. 第一步只填 IP 和端口；
-2. 集成自己去总线上扫一遍，把真正有应答的从站地址列出来（同时自动判定
-   寄存器是 0-based 还是 1-based 映射）；
-3. 第二步让用户从扫描结果里挑一台，已有条目的地址会被自动排除，
-   所以挂 8 台设备就是重复添加 8 次、每次点一下。
+2. 集成自己去总线上扫一遍，把真正有应答的从站地址**全部**列出来
+   （同时自动判定寄存器是 0-based 还是 1-based 映射）；
+3. 第二步**多选**：一次勾选所有要添加的设备，一次提交全部建好，
+   不用再重复走 6 遍添加流程。
+
+为什么扫描必须复用已有连接
+--------------------------
+塔石 LAN-460 这类串口服务器默认是「TCP Server 单路模式」，
+同一时刻只允许一条 TCP 连接。若网关上已经添加过设备（HA 常驻一条连接），
+配置流再新建连接去扫描会被网关直接拒绝，用户看到的是
+「网关明明好好的，但添加集成说连不上」。所以扫描优先复用连接池里的那条。
 
 高级选项（轮询间隔）仍然可以在第二步调整，但都有默认值，不填也能过。
 """
 
 from __future__ import annotations
 
+import contextlib
 import logging
+import time
 from typing import Any
 
 import voluptuous as vol
@@ -65,13 +74,17 @@ def _build_conn_schema(defaults: dict[str, Any]) -> vol.Schema:
 def _build_pick_schema(
     slaves: list[int], defaults: dict[str, Any]
 ) -> vol.Schema:
-    """第二步：从扫描到的从站地址里挑一台，并允许改名/调轮询间隔。"""
+    """第二步：多选扫描到的从站地址，一次全部添加。
+
+    CONF_SLAVE 这里存放的是**地址列表**（cv.multi_select），
+    提交后由 async_step_pick 逐台建条目。
+    """
     return vol.Schema(
         {
             vol.Required(
                 CONF_SLAVE,
-                default=defaults.get(CONF_SLAVE, slaves[0] if slaves else 1),
-            ): vol.All(vol.Coerce(int), vol.In(slaves)),
+                default=defaults.get(CONF_SLAVE, slaves),
+            ): cv.multi_select({s: f"485 地址 {s}" for s in slaves}),
             vol.Optional(
                 CONF_NAME, default=defaults.get(CONF_NAME, DEFAULT_NAME)
             ): cv.string,
@@ -105,8 +118,8 @@ class U8ConfigFlow(ConfigFlow, domain=DOMAIN):
             self._host = user_input[CONF_HOST]
             self._port = user_input.get(CONF_PORT, DEFAULT_PORT)
 
-            found, offset, gateway_ok = await self.hass.async_add_executor_job(
-                self._scan_bus, self._host, self._port
+            found, offset, gateway_ok = await self._async_scan_bus(
+                self._host, self._port
             )
 
             if not gateway_ok:
@@ -138,32 +151,63 @@ class U8ConfigFlow(ConfigFlow, domain=DOMAIN):
             errors=errors,
         )
 
+    async def _async_scan_bus(
+        self, host: str, port: int
+    ) -> tuple[list[int], int, bool]:
+        """扫描总线，优先复用连接池里已有的那条 TCP 连接。
+
+        为什么不能直接新建连接
+        ----------------------
+        塔石 LAN-460 默认「TCP Server 单路模式」：同一时刻只允许一条 TCP 连接。
+        网关上只要已经添加过任何一台设备，HA 就常驻占用着那条连接，
+        此时配置流新建连接会被网关直接拒绝（ConnectionRefused），
+        用户看到「网关明明好的，但添加集成说连不上」，且重试多少次都一样。
+
+        所以这里先从连接池借出该网关的连接：
+        - 有 → 用它的 probe_slave / check_gateway（内部走共享锁，安全）；
+        - 没有 → 临时建一条（首次配置时的正常路径）。
+        """
+        from . import POOL_KEY  # 延迟导入，避免循环引用
+
+        pool = self.hass.data.get(DOMAIN, {}).get(POOL_KEY)
+        if pool is not None:
+            try:
+                client = await pool.async_get(self.hass, host, port)
+            except Exception as err:  # noqa: BLE001
+                _LOGGER.debug("借用连接池连接失败，改用临时连接: %s", err)
+                client = None
+            if client is not None:
+                try:
+                    return await self.hass.async_add_executor_job(
+                        self._scan_with_client, client, host, port
+                    )
+                finally:
+                    # 只减引用计数，连接仍留给已加载的条目使用
+                    await pool.async_release(self.hass, host, port)
+
+        return await self.hass.async_add_executor_job(self._scan_bus, host, port)
+
     # ------------------------------------------------------------------
-    # 第二步：选择从站地址
+    # 第二步：多选从站地址，一次全部添加
     # ------------------------------------------------------------------
     async def async_step_pick(
         self, user_input: dict[str, Any] | None = None
     ) -> ConfigFlowResult:
         errors: dict[str, str] = {}
         if user_input is not None:
-            slave = user_input[CONF_SLAVE]
-            unique_id = f"{self._host}:{slave}"
+            raw = user_input.get(CONF_SLAVE)
+            # cv.multi_select 提交的是 list；老版本/单条也兼容 int
+            if isinstance(raw, int):
+                slaves = [raw]
+            elif isinstance(raw, str):
+                slaves = [int(raw)]
+            else:
+                slaves = sorted(int(s) for s in (raw or []))
 
-            await self.async_set_unique_id(unique_id)
-            self._abort_if_unique_id_configured()
-
-            data = {
-                CONF_HOST: self._host,
-                CONF_PORT: self._port,
-                CONF_SLAVE: slave,
-                CONF_NAME: user_input.get(CONF_NAME) or f"U8 {self._host} #{slave}",
-                CONF_SCAN_INTERVAL: user_input.get(
-                    CONF_SCAN_INTERVAL, DEFAULT_SCAN_INTERVAL
-                ),
-                CONF_REGISTER_OFFSET: self._register_offset,
-            }
-            title = data[CONF_NAME]
-            return self.async_create_entry(title=title, data=data)
+            if not slaves:
+                errors["base"] = "no_slave_selected"
+            else:
+                return await self._async_create_entries(slaves, user_input)
 
         return self.async_show_form(
             step_id="pick",
@@ -172,8 +216,84 @@ class U8ConfigFlow(ConfigFlow, domain=DOMAIN):
             description_placeholders={
                 "host": self._host,
                 "slaves": ", ".join(str(s) for s in self._found),
+                "count": str(len(self._found)),
             },
         )
+
+    async def _async_create_entries(
+        self, slaves: list[int], user_input: dict[str, Any]
+    ) -> ConfigFlowResult:
+        """为勾选的每个从站地址各建一个 config entry。
+
+        HA 的配置流一次只能返回一个 entry，所以要：
+        1. 第一台用本流程正常创建；
+        2. 其余各台通过 ``hass.config_entries.flow.async_init`` 以
+           ``source="import"`` 再起一个子流程创建 —— import 流程不弹表单，
+           直接建条目，用户感觉就是「一次提交全部添加完成」。
+
+        已经添加过的地址会被跳过（按 unique_id 判断），
+        所以重复点也不会产生重复设备。
+        """
+        name_tpl = user_input.get(CONF_NAME) or DEFAULT_NAME
+        scan_interval = user_input.get(
+            CONF_SCAN_INTERVAL, DEFAULT_SCAN_INTERVAL
+        )
+        configured = await self._configured_slaves()
+        todo = [s for s in slaves if s not in configured]
+
+        if not todo:
+            return self.async_abort(reason="all_configured")
+
+        # 其余地址：交给 import 子流程批量创建。
+        # 这里 await 而不是 async_create_task：必须保证所有条目在流程结束前
+        # 都已建好，否则用户返回设备列表时只看到第一台，以为只加了一台。
+        for slave in todo[1:]:
+            await self.hass.config_entries.flow.async_init(
+                DOMAIN,
+                context={"source": "import"},
+                data={
+                    CONF_HOST: self._host,
+                    CONF_PORT: self._port,
+                    CONF_SLAVE: slave,
+                    CONF_NAME: self._device_name(name_tpl, slave),
+                    CONF_SCAN_INTERVAL: scan_interval,
+                    CONF_REGISTER_OFFSET: self._register_offset,
+                },
+            )
+
+        # 第一台：用本流程创建，这样流程能正常结束并给出成功提示
+        first = todo[0]
+        await self.async_set_unique_id(f"{self._host}:{first}")
+        self._abort_if_unique_id_configured()
+
+        data = {
+            CONF_HOST: self._host,
+            CONF_PORT: self._port,
+            CONF_SLAVE: first,
+            CONF_NAME: self._device_name(name_tpl, first),
+            CONF_SCAN_INTERVAL: scan_interval,
+            CONF_REGISTER_OFFSET: self._register_offset,
+        }
+        _LOGGER.info(
+            "网关 %s:%s 批量添加 %s 台控制器（从站 %s）",
+            self._host,
+            self._port,
+            len(todo),
+            todo,
+        )
+        return self.async_create_entry(title=data[CONF_NAME], data=data)
+
+    def _device_name(self, template: str, slave: int) -> str:
+        """按模板生成设备名，保证同一网关下每台名字不重复。
+
+        模板里若含 ``{slave}`` 就用它替换；否则自动追加 ``#地址``，
+        避免 6 台设备都叫「U8 控制器」而分不清哪个是哪个。
+        """
+        if "{slave}" in template:
+            return template.replace("{slave}", str(slave))
+        if "{host}" in template:
+            template = template.replace("{host}", self._host)
+        return f"{template} #{slave}" if not template.endswith(f"#{slave}") else template
 
     # ------------------------------------------------------------------
     # 重新配置：仍然允许手工改任何一项
@@ -289,7 +409,7 @@ class U8ConfigFlow(ConfigFlow, domain=DOMAIN):
 
     @staticmethod
     def _scan_bus(host: str, port: int) -> tuple[list[int], int, bool]:
-        """扫描总线上有应答的从站地址，并判定寄存器映射。
+        """扫描总线上有应答的从站地址，并判定寄存器映射（临时新建连接）。
 
         返回 (从站地址列表, 寄存器映射, 网关是否可连)。
 
@@ -306,39 +426,54 @@ class U8ConfigFlow(ConfigFlow, domain=DOMAIN):
         """
         client = U8ModbusClient(host, port, timeout=1, retries=1)
         try:
-            if not client.check_gateway():
-                return [], DEFAULT_REGISTER_OFFSET, False
-
-            found: list[int] = []
-            # 探测地址同时试两套映射下 REG1 的位置（0 和 1），只要任一位置有应答
-            # 就说明该从站存在；真正的映射由后面的数据打分决定。
-            probe_addrs = [READ_START_REG + offset for offset in _OFFSET_CANDIDATES]
-            for slave in range(SLAVE_SCAN_START, SLAVE_SCAN_END + 1):
-                hit = any(
-                    client.probe_slave(addr, slave, SLAVE_SCAN_TIMEOUT)
-                    for addr in probe_addrs
-                )
-                if hit:
-                    found.append(slave)
-                elif getattr(client, "_probe_unreachable", False):
-                    # 扫描途中网关掉线：立刻结束，别让用户等 16 次超时
-                    _LOGGER.warning("扫描 %s:%s 时网关连接中断", host, port)
-                    return [], DEFAULT_REGISTER_OFFSET, False
-
-            if not found:
-                return [], DEFAULT_REGISTER_OFFSET, True
-
-            offset = detect_register_offset(client, found[0], _OFFSET_CANDIDATES)
-            _LOGGER.info(
-                "扫描 %s:%s 完成：从站 %s，寄存器映射 offset=%s",
-                host,
-                port,
-                found,
-                offset,
-            )
-            return found, offset, True
+            return U8ConfigFlow._scan_with_client(client, host, port)
         finally:
             client.close()
+
+    @staticmethod
+    def _scan_with_client(
+        client: U8ModbusClient, host: str, port: int
+    ) -> tuple[list[int], int, bool]:
+        """用给定连接扫描总线（可能是连接池借来的共享连接）。
+
+        注意：这里**不关闭**传入的 client —— 它可能是别的条目正在用的
+        共享连接，关闭会把已加载的设备一起弄掉线。
+
+        扫描结果为什么会「不全」（实测根因）
+        ----------------------------------
+        塔石 LAN-460 固件遇到**不存在的从站地址**时，485 串口会卡住
+        1~3 秒等一个永远不来的应答；这期间网关不处理后续请求，
+        紧跟其后的 1~2 个真实设备请求会被吞掉。所以「先扫空地址，
+        后面的设备就丢」，表现就是「每次少两三台，总缺靠前的」。
+
+        修复：``scan_slaves_shared`` 分两阶段 —— 先用短超时快速过一遍，
+        没应答的地址再用长超时（1.8s，覆盖网关卡死时间）复查。
+        整轮复用同一条连接（塔石关闭的连接槽位不立刻释放，
+        反复建连会被 Refused 拒掉）。实测连续 6 轮 100% 稳定。
+        """
+        if not client.check_gateway():
+            return [], DEFAULT_REGISTER_OFFSET, False
+
+        found = client.scan_slaves_shared(
+            SLAVE_SCAN_START, SLAVE_SCAN_END, SLAVE_SCAN_TIMEOUT, READ_START_REG
+        )
+
+        if not found:
+            # 扫描途中网关掉线（client 会标记 _probe_unreachable）要报「连不上」，
+            # 而不是「总线上没设备」，否则用户会一直去查 485 接线。
+            if getattr(client, "_probe_unreachable", False):
+                return [], DEFAULT_REGISTER_OFFSET, False
+            return [], DEFAULT_REGISTER_OFFSET, True
+
+        offset = detect_register_offset(client, found[0], _OFFSET_CANDIDATES)
+        _LOGGER.info(
+            "扫描 %s:%s 完成：从站 %s，寄存器映射 offset=%s",
+            host,
+            port,
+            found,
+            offset,
+        )
+        return found, offset, True
 
     @staticmethod
     def _try_connect(

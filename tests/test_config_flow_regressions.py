@@ -35,6 +35,9 @@ def test_scan_reports_gateway_ok_when_bus_silent(monkeypatch) -> None:
         def check_gateway(self, timeout: float = 1.0) -> bool:
             return True
 
+        def scan_slaves_shared(self, start, end, timeout, address=1) -> list[int]:
+            return []
+
         def probe_slave(self, address: int, slave: int, timeout: float) -> bool:
             return False
 
@@ -58,10 +61,14 @@ def test_scan_stops_immediately_when_gateway_drops_midway(monkeypatch) -> None:
         def check_gateway(self, timeout: float = 1.0) -> bool:
             return True
 
+        def scan_slaves_shared(self, start, end, timeout, address=1) -> list[int]:
+            # 模拟扫描到一半网关掉线：返回空并标记不可达
+            calls.append(start)
+            self._probe_unreachable = True
+            return []
+
         def probe_slave(self, address: int, slave: int, timeout: float) -> bool:
             calls.append(slave)
-            if slave >= 3:
-                self._probe_unreachable = True
             return False
 
         def close(self) -> None:
@@ -71,9 +78,8 @@ def test_scan_stops_immediately_when_gateway_drops_midway(monkeypatch) -> None:
     found, _offset, gateway_ok = flow.U8ConfigFlow._scan_bus("h", 502)
     assert found == []
     assert gateway_ok is False
-    # 只探到第 3 个地址就停了（每个地址探两套映射位置）
-    assert max(calls) == 3
-    assert 16 not in calls
+    # 扫描中途掉线时只调用一次扫描（不会把 16 个地址逐个超时一遍）
+    assert calls == [const.SLAVE_SCAN_START]
 
 
 def test_probe_connection_is_reused_within_one_scan(monkeypatch) -> None:
@@ -89,6 +95,10 @@ def test_probe_connection_is_reused_within_one_scan(monkeypatch) -> None:
         def check_gateway(self, timeout: float = 1.0) -> bool:
             return True
 
+        def scan_slaves_shared(self, start, end, timeout, address=1) -> list[int]:
+            self.probed += 1
+            return []
+
         def probe_slave(self, address: int, slave: int, timeout: float) -> bool:
             self.probed += 1
             return False
@@ -100,8 +110,8 @@ def test_probe_connection_is_reused_within_one_scan(monkeypatch) -> None:
     flow.U8ConfigFlow._scan_bus("h", 502)
     # 整个扫描只用一条客户端（不再按 offset 各建一条）
     assert len(created) == 1
-    # 每个地址探两套映射位置（offset=0 与 -1 各一次）
-    assert created[0].probed == 2 * (const.SLAVE_SCAN_END - const.SLAVE_SCAN_START + 1)
+    # 整轮扫描只调用一次（共享连接上裸帧扫描），不再逐地址各探两套映射
+    assert created[0].probed == 1
 
 
 # ----------------------------------------------------------------------

@@ -91,8 +91,12 @@ def test_scan_range_is_sane() -> None:
     assert const.SLAVE_SCAN_START >= 1
     assert const.SLAVE_SCAN_END <= 247
     assert const.SLAVE_SCAN_START < const.SLAVE_SCAN_END
-    # 扫描超时必须够短，否则 16 个地址逐个超时会拖到十几秒
-    assert 0 < const.SLAVE_SCAN_TIMEOUT <= 1
+    # 快速阶段必须够短，否则 16 个地址逐个超时会拖很久
+    assert 0 < const.SLAVE_SCAN_FAST_TIMEOUT <= 0.5
+    # 复查阶段必须长到覆盖网关卡死时间（空地址会卡 1~3 秒）
+    assert const.SLAVE_SCAN_TIMEOUT >= 1.0
+    # 相邻探测之间要有小间隔，避免网关串口缓冲被打爆
+    assert 0 <= const.SLAVE_SCAN_GAP < 0.5
 
 
 # ----------------------------------------------------------------------
@@ -365,6 +369,9 @@ def test_scan_bus_returns_empty_when_nothing_answers(monkeypatch) -> None:
         def check_gateway(self, timeout: float = 1.0) -> bool:
             return True
 
+        def scan_slaves_shared(self, start, end, timeout, address=1) -> list[int]:
+            return []
+
         def probe_slave(self, address: int, slave: int, timeout: float) -> bool:
             return False
 
@@ -390,6 +397,9 @@ def test_scan_bus_reports_gateway_unreachable(monkeypatch) -> None:
 
         def check_gateway(self, timeout: float = 1.0) -> bool:
             return False
+
+        def scan_slaves_shared(self, start, end, timeout, address=1) -> list[int]:
+            raise AssertionError("网关都连不上时不该再去扫描从站")
 
         def probe_slave(self, address: int, slave: int, timeout: float) -> bool:
             raise AssertionError("网关都连不上时不该再去探从站")
@@ -420,10 +430,10 @@ def test_scan_bus_probes_both_mappings_then_scores(monkeypatch) -> None:
         def check_gateway(self, timeout: float = 1.0) -> bool:
             return True
 
-        def probe_slave(self, address: int, slave: int, timeout: float) -> bool:
+        def scan_slaves_shared(self, start, end, timeout, address=1) -> list[int]:
             probed_addrs.append(address)
-            # 从站 1、3 存在；两套映射的探测地址都应答
-            return slave in (1, 3)
+            # 从站 1、3 存在
+            return [1, 3]
 
         def read_holding(self, address: int, count: int, slave: int) -> list[int]:
             scored.append(address)
@@ -440,9 +450,8 @@ def test_scan_bus_probes_both_mappings_then_scores(monkeypatch) -> None:
     assert found == [1, 3]
     assert offset == 0, "打分必须把映射纠正为 0"
     assert gateway_ok is True
-    # 只扫一轮：空地址探 2 个映射位置，命中地址因 any() 短路只探 1 次
-    total = const.SLAVE_SCAN_END - const.SLAVE_SCAN_START + 1
-    assert len(probed_addrs) == 2 * total - len(found)
+    # 扫描只跑一轮（共享连接上裸帧扫描，不再逐地址各探两套映射）
+    assert len(probed_addrs) == 1
     # 打分只对第一台有应答的设备做，两套映射各读一次
     assert len(scored) == 2
 
@@ -457,6 +466,9 @@ def test_scan_bus_keeps_minus_one_when_data_matches(monkeypatch) -> None:
 
         def check_gateway(self, timeout: float = 1.0) -> bool:
             return True
+
+        def scan_slaves_shared(self, start, end, timeout, address=1) -> list[int]:
+            return [5]
 
         def probe_slave(self, address: int, slave: int, timeout: float) -> bool:
             return slave == 5
@@ -477,13 +489,142 @@ def test_scan_bus_keeps_minus_one_when_data_matches(monkeypatch) -> None:
 
 
 def test_pick_schema_limits_choices_to_scanned_slaves() -> None:
+    """第二步是多选：勾选的地址必须都在扫描结果里，默认全选。"""
     flow = _load_config_flow()
     schema = flow._build_pick_schema([2, 5, 9], {})
     # 用扫描结果之外的值应当被拒绝
     with pytest.raises(Exception):
-        schema({const.CONF_SLAVE: 7})
-    valid = schema({const.CONF_SLAVE: 5})
-    assert valid[const.CONF_SLAVE] == 5
+        schema({const.CONF_SLAVE: [7]})
+    valid = schema({const.CONF_SLAVE: [5]})
+    assert valid[const.CONF_SLAVE] == [5]
+    # 多选：可以一次选多个
+    multi = schema({const.CONF_SLAVE: [2, 5, 9]})
+    assert multi[const.CONF_SLAVE] == [2, 5, 9]
+    # 默认值是扫描到的全部地址，用户不点也能一次全加
+    defaulted = schema({})
+    assert defaulted[const.CONF_SLAVE] == [2, 5, 9]
     # 名称和轮询间隔都有默认值，不填也能过
     assert const.CONF_NAME in valid
     assert const.CONF_SCAN_INTERVAL in valid
+
+
+def test_pick_creates_one_entry_per_selected_slave() -> None:
+    """勾选 N 台必须一次建出 N 个条目（第一台走本流程，其余走 import 子流程）。"""
+    import asyncio
+
+    flow_mod = _load_config_flow()
+
+    created_entries: list[dict] = []
+    spawned: list[dict] = []
+
+    class _Flow(flow_mod.U8ConfigFlow):
+        def async_create_entry(self, *, title, data):  # noqa: D102
+            created_entries.append(data)
+            return {"type": "create_entry", "title": title, "data": data}
+
+        def async_show_form(self, **kwargs):  # pragma: no cover
+            return {"type": "form", **kwargs}
+
+        def async_abort(self, *, reason):  # pragma: no cover
+            return {"type": "abort", "reason": reason}
+
+        async def async_set_unique_id(self, uid, raise_on_progress=True):
+            return None
+
+        def _abort_if_unique_id_configured(self):
+            return None
+
+    class _FlowManager:
+        async def async_init(self, domain, context=None, data=None):
+            spawned.append(dict(data or {}))
+            return {"type": "create_entry"}
+
+    class _Hass:
+        config_entries = type("CE", (), {})()
+        def async_create_task(self, coro):
+            try:
+                coro.close()
+            except Exception:
+                pass
+
+    hass = _Hass()
+    hass.config_entries.flow = _FlowManager()
+
+    flow = _Flow()
+    flow.hass = hass
+    flow._host = "192.168.3.2"
+    flow._port = 502
+    flow._register_offset = 0
+
+    async def _no_configured():
+        return set()
+
+    flow._configured_slaves = _no_configured  # type: ignore[method-assign]
+
+    result = asyncio.run(
+        flow.async_step_pick(
+            {
+                const.CONF_SLAVE: [1, 2, 3, 4],
+                const.CONF_NAME: "U8 控制器",
+                const.CONF_SCAN_INTERVAL: 5,
+            }
+        )
+    )
+
+    assert result["type"] == "create_entry"
+    # 第一台走本流程
+    assert created_entries[0][const.CONF_SLAVE] == 1
+    # 其余 3 台走 import 子流程
+    assert sorted(d[const.CONF_SLAVE] for d in spawned) == [2, 3, 4]
+    # 设备名必须自动带上地址后缀，否则 4 台同名分不清
+    assert created_entries[0][const.CONF_NAME] == "U8 控制器 #1"
+    assert all(f"#{d[const.CONF_SLAVE]}" in d[const.CONF_NAME] for d in spawned)
+
+
+def test_pick_skips_already_configured_slaves() -> None:
+    """已添加过的地址不能再建条目（重复点不会产生重复设备）。"""
+    import asyncio
+
+    flow_mod = _load_config_flow()
+    created: list[dict] = []
+
+    class _Flow(flow_mod.U8ConfigFlow):
+        def async_create_entry(self, *, title, data):
+            created.append(data)
+            return {"type": "create_entry", "title": title, "data": data}
+
+        def async_show_form(self, **kwargs):  # pragma: no cover
+            return {"type": "form", **kwargs}
+
+        def async_abort(self, *, reason):
+            return {"type": "abort", "reason": reason}
+
+        async def async_set_unique_id(self, uid, raise_on_progress=True):
+            return None
+
+        def _abort_if_unique_id_configured(self):
+            return None
+
+    class _Hass:
+        def async_create_task(self, coro):
+            try:
+                coro.close()
+            except Exception:
+                pass
+
+    flow = _Flow()
+    flow.hass = _Hass()
+    flow._host = "h"
+    flow._port = 502
+    flow._register_offset = 0
+
+    async def _configured():
+        return {1, 2}
+
+    flow._configured_slaves = _configured  # type: ignore[method-assign]
+
+    # 只勾了已经添加过的 → 直接 abort
+    result = asyncio.run(flow.async_step_pick({const.CONF_SLAVE: [1, 2]}))
+    assert result["type"] == "abort"
+    assert result["reason"] == "all_configured"
+    assert created == []

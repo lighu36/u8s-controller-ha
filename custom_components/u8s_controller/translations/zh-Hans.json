@@ -3,18 +3,18 @@
     "step": {
       "user": {
         "title": "添加 U8 控制器",
-        "description": "填入 Modbus TCP 网关（串口服务器）的 IP 地址。集成会自动扫描 485 总线并识别在线的从站地址，无需手工填写地址号。",
+        "description": "填入 Modbus TCP 网关（串口服务器）的 IP 地址。集成会自动扫描 485 总线，识别出所有在线的从站地址，无需手工填写地址号。",
         "data": {
           "host": "网关 IP 地址或主机名",
           "port": "Modbus TCP 端口"
         }
       },
       "pick": {
-        "title": "选择控制器",
-        "description": "已扫描 {host}，发现以下从站地址：{slaves}。请选择要添加的那一台。已经添加过的地址会自动隐藏，再添加下一台时重复本流程即可。",
+        "title": "选择要添加的控制器",
+        "description": "已扫描 {host}，共发现 {count} 台控制器，485 地址：{slaves}。勾选需要添加的设备（可多选），一次提交全部创建，不用重复添加流程。已经添加过的地址会自动隐藏。",
         "data": {
-          "slave": "从站地址（485 地址号）",
-          "name": "设备名称",
+          "slave": "要添加的控制器（可多选）",
+          "name": "设备名称（会自动追加 #地址 以区分）",
           "scan_interval": "轮询间隔（秒）"
         }
       },
@@ -34,7 +34,8 @@
     "error": {
       "cannot_connect": "无法连接设备，请检查 IP、端口、从站地址及网络连接。",
       "no_device_found": "总线上没有任何控制器应答。请检查网关 IP、端口以及 485 接线。",
-      "all_configured": "该网关上扫描到的控制器都已经添加过了。"
+      "all_configured": "该网关上扫描到的控制器都已经添加过了。",
+      "no_slave_selected": "请至少选择一台要添加的控制器。"
     },
     "abort": {
       "already_configured": "该设备已添加。",
