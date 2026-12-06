@@ -14,7 +14,11 @@ import logging
 
 import voluptuous as vol
 from homeassistant.config_entries import ConfigEntry
-from homeassistant.const import CONF_HOST, CONF_PORT, EVENT_HOMEASSISTANT_STOP
+from homeassistant.const import (
+    CONF_HOST,
+    CONF_PORT,
+    EVENT_HOMEASSISTANT_STOP,
+)
 from homeassistant.core import Event, HomeAssistant
 from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers.typing import ConfigType
@@ -32,7 +36,7 @@ from .const import (
     DOMAIN,
     PLATFORMS,
 )
-from .coordinator import U8ConnectionPool, U8Coordinator
+from .coordinator import U8ConnectionPool, U8Coordinator, resolve_register_offset
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -145,16 +149,48 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     register_offset = entry.data.get(CONF_REGISTER_OFFSET, DEFAULT_REGISTER_OFFSET)
 
     client = await pool.async_get(hass, host, port)
+
+    # 校验寄存器映射：老版本可能把偏移误存成 -1，读出来的数据整体错位一格，
+    # 表现为「卡片数值乱、点了没反应」。这里复核一次并自动纠正，
+    # 用户不需要删掉条目重新添加。
+    corrected = await hass.async_add_executor_job(
+        resolve_register_offset, client, slave, register_offset
+    )
+    if corrected != register_offset:
+        register_offset = corrected
+        hass.config_entries.async_update_entry(
+            entry,
+            data={**dict(entry.data), CONF_REGISTER_OFFSET: corrected},
+        )
+
     coordinator = U8Coordinator(
         hass, client, name, slave, scan_interval, register_offset
     )
 
-    # 首次刷新，确认设备可达；失败时归还连接引用
+    # 首次刷新：只用来尽早发现「网关连不上」，不再作为加载的硬门槛。
+    #
+    # 为什么不再 raise
+    # ----------------
+    # 以前这里失败就 raise ConfigEntryNotReady，后果是整个条目加载失败、
+    # 平台不转发 —— 用户界面上**一个实体都不会出现**。
+    # 网关临时断电 / 串口服务器重启 / IP 变了的时候，用户看到的就是
+    # 「集成加载失败」或「什么都没有」，完全无法判断到底是卡片坏了还是网络断了。
+    #
+    # 现在改成：刷新失败只记一条明确的日志，仍然把实体建出来。
+    # 实体此时是 unavailable，卡片会显示「设备离线，请检查网关与 485 连接」，
+    # 一眼就能看出是通讯问题而不是卡片问题；网关恢复后下一轮轮询自动恢复。
     try:
         await coordinator.async_config_entry_first_refresh()
-    except Exception:
-        await pool.async_release(hass, host, port)
-        raise
+    except Exception as err:  # noqa: BLE001 - 任何失败都不该阻止实体创建
+        _LOGGER.warning(
+            "首次读取 %s（%s:%s 从站 %s）失败，实体将先以「不可用」状态加载，"
+            "恢复通讯后会自动重试：%s",
+            name,
+            host,
+            port,
+            slave,
+            err,
+        )
 
     domain_data[entry.entry_id] = coordinator
 

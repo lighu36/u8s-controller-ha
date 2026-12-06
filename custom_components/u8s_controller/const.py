@@ -32,10 +32,20 @@ CONF_REGISTER_OFFSET = "register_offset"
 DEFAULT_NAME = "U8 控制器"
 DEFAULT_PORT = 502
 DEFAULT_SLAVE = 1
-DEFAULT_SCAN_INTERVAL = 30
-# 协议文档中的"寄存器号"从 1 开始；多数 Modbus 设备寄存器 1 对应协议地址 0。
-# register_offset = -1 表示 地址 = 寄存器号 - 1；若设备按 1:1 映射则设为 0。
-DEFAULT_REGISTER_OFFSET = -1
+# 轮询间隔（秒）。Modbus 是主从结构，设备无法主动上报，只能由 HA 定期读。
+# 一条总线只挂 1 台从站时，一次读 1~24 共 24 个寄存器只需一帧（约 100~150ms），
+# 5 秒间隔的总线占用率约 3%，非常安全，而「别人在面板上改状态 -> HA 发现」的
+# 最大延迟从 30 秒降到 5 秒。多台设备共用一条 485 总线时可适当放大。
+DEFAULT_SCAN_INTERVAL = 5
+# 协议文档中的"寄存器号"从 1 开始，但「寄存器号」和「Modbus 地址」的对应
+# 关系因网关固件而异：
+#   register_offset = 0  → 地址 = 寄存器号（实测柯耐弗 U8 面板 + 塔石网关如此）
+#   register_offset = -1 → 地址 = 寄存器号 - 1
+# 默认取 0：实测 U8Swifi-HDYH1 面板走塔石网关时是 1:1 映射，地址 0 上还有
+# 一个未使用的哑寄存器（读出来是 24），因此不能靠「地址 0 有没有应答」判断映射。
+# 配置流会用数据合理性打分自动判定（见 coordinator.score_registers），
+# 已有条目在加载时也会复核纠正。
+DEFAULT_REGISTER_OFFSET = 0
 
 MANUFACTURER = "U8"
 MODEL = "U8Swifi-HDYH1 / U8S-DP"
@@ -74,18 +84,89 @@ MODE_HEAT = 1                 # 制热
 MODE_COOL = 2                 # 制冷
 MODE_FAN = 3                  # 通风
 MODE_FLOOR_HEAT = 4           # 地暖
-MODE_HEAT_FLOOR = 5           # 制热+地暖
-MODE_COOL_FLOOR = 6           # 制冷+地冷
+MODE_HEAT_FLOOR = 5           # 地暖+制热（地暖 + 风机盘管同时制热）
+MODE_COOL_FLOOR = 6           # 地冷+制冷（地冷 + 风机盘管同时制冷）
 
+# 中文名 -> 寄存器值。名字即界面上看到的文案，改名字必须同步改卡片。
 MODE_TO_VALUE = {
     "制热": MODE_HEAT,
     "制冷": MODE_COOL,
     "通风": MODE_FAN,
     "地暖": MODE_FLOOR_HEAT,
-    "制热+地暖": MODE_HEAT_FLOOR,
-    "制冷+地冷": MODE_COOL_FLOOR,
+    "地暖+制热": MODE_HEAT_FLOOR,
+    "地冷+制冷": MODE_COOL_FLOOR,
 }
 VALUE_TO_MODE = {v: k for k, v in MODE_TO_VALUE.items()}
+
+# ---- climate 的「模式」与「预设」分工 ----
+# 设备只有一个模式寄存器 REG_MODE(2)，6 个取值。分层方式（B2）：
+#
+#   模式（hvac_mode）：关 / 制热 / 制冷 / 通风     → 写 REG_MODE 1 / 2 / 3
+#   预设（preset_mode）：制热 / 制冷 / 地暖 / 地暖+制热 / 地冷+制冷
+#                        → 写 REG_MODE 1 / 2 / 4 / 5 / 6
+#
+# 为什么模式层必须是标准枚举
+# -------------------------
+# 本集成不再附带自定义卡片，直接用 HA 官方 thermostat 卡片。
+# 官方卡片的「模式」文案由前端本地化表写死，只能显示标准枚举对应的中文：
+#   off → 关、heat → 制热、cool → 制冷、fan_only → 送风。
+# 另外 climate.set_hvac_mode 用 Coerce(HVACMode) 校验参数，中文塞进
+# hvac_modes 点一下就会因枚举转换失败而报错，前端表现为「点了没反应」。
+#
+# 为什么预设仍放全部 5 项（B2，用户指定）
+# --------------------------------------
+# 制热/制冷在模式和预设里各有一个入口，写的是同一个寄存器值（1/2），
+# 不冲突，只是两个地方都能选到。好处是所有模式都能从预设一次选中，
+# 而地暖/地暖+制热/地冷+制冷 只能从预设进入 —— 它们没有对应的标准枚举。
+#
+# 设备处于 4/5/6 时，hvac_mode 按冷热归属上报（4、5 → 制热，6 → 制冷），
+# 于是「模式」显示冷热方向、「预设」显示具体回路。
+HVAC_LABEL_OFF = "关"
+HVAC_LABEL_HEAT = "制热"
+HVAC_LABEL_COOL = "制冷"
+HVAC_LABEL_FAN = "通风"
+# 顺序按用户指定：关、制热、制冷、通风
+HVAC_LABELS = [
+    HVAC_LABEL_OFF,
+    HVAC_LABEL_HEAT,
+    HVAC_LABEL_COOL,
+    HVAC_LABEL_FAN,
+]
+
+# 预设：全部 5 种冷暖模式，顺序按用户指定。
+# 「关 / 通风」不在预设里 —— 它们只属于「模式」那一层。
+MODE_PRESET_OPTIONS = [
+    "制热",
+    "制冷",
+    "地暖",
+    "地暖+制热",
+    "地冷+制冷",
+]
+
+# 设备模式值 -> hvac_mode 归属（4、5 制热，6 制冷，1/2/3 各自对应）
+MODE_TO_HVAC_LABEL = {
+    MODE_HEAT: HVAC_LABEL_HEAT,
+    MODE_COOL: HVAC_LABEL_COOL,
+    MODE_FAN: HVAC_LABEL_FAN,
+    MODE_FLOOR_HEAT: HVAC_LABEL_HEAT,
+    MODE_HEAT_FLOOR: HVAC_LABEL_HEAT,
+    MODE_COOL_FLOOR: HVAC_LABEL_COOL,
+}
+
+# 界面上「模式 + 预设」合计能表达的全部状态（文档与测试用）
+MODE_UI_OFF = HVAC_LABEL_OFF
+MODE_UI_FAN = HVAC_LABEL_FAN
+MODE_UI_OPTIONS = HVAC_LABELS + MODE_PRESET_OPTIONS
+
+# 兼容旧名字（早期版本「关」是放在 preset 里的）
+MODE_OFF_LABEL = HVAC_LABEL_OFF
+
+# ---- 485 从站地址自动识别 ----
+# 添加设备时不再让用户填地址：配置流第一步只问 IP/端口，集成扫描 1~16
+# 找出真正应答的从站，第二步让用户从结果里挑一台。
+SLAVE_SCAN_START = 1
+SLAVE_SCAN_END = 16
+SLAVE_SCAN_TIMEOUT = 0.3
 
 # ---- 风速 (REG_FAN_SPEED) ----
 FAN_AUTO = 0                  # 自动风

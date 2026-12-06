@@ -3,14 +3,19 @@
     "step": {
       "user": {
         "title": "添加 U8 控制器",
-        "description": "通过 Modbus TCP 接入一台 U8 系列地冷控制器。",
+        "description": "填入 Modbus TCP 网关（串口服务器）的 IP 地址。集成会自动扫描 485 总线并识别在线的从站地址，无需手工填写地址号。",
         "data": {
+          "host": "网关 IP 地址或主机名",
+          "port": "Modbus TCP 端口"
+        }
+      },
+      "pick": {
+        "title": "选择控制器",
+        "description": "已扫描 {host}，发现以下从站地址：{slaves}。请选择要添加的那一台。已经添加过的地址会自动隐藏，再添加下一台时重复本流程即可。",
+        "data": {
+          "slave": "从站地址（485 地址号）",
           "name": "设备名称",
-          "host": "IP 地址或主机名",
-          "port": "Modbus TCP 端口",
-          "slave": "485 从站地址 (1-247)",
-          "scan_interval": "轮询间隔（秒）",
-          "register_offset": "寄存器地址映射"
+          "scan_interval": "轮询间隔（秒）"
         }
       },
       "reconfigure": {
@@ -27,7 +32,9 @@
       }
     },
     "error": {
-      "cannot_connect": "无法连接设备，请检查 IP、端口、从站地址及网络连接。"
+      "cannot_connect": "无法连接设备，请检查 IP、端口、从站地址及网络连接。",
+      "no_device_found": "总线上没有任何控制器应答。请检查网关 IP、端口以及 485 接线。",
+      "all_configured": "该网关上扫描到的控制器都已经添加过了。"
     },
     "abort": {
       "already_configured": "该设备已添加。",

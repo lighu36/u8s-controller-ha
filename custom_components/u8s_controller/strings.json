@@ -3,14 +3,19 @@
     "step": {
       "user": {
         "title": "Add U8 Controller",
-        "description": "Add a U8 series floor-cooling controller over Modbus TCP.",
+        "description": "Enter the IP address of the Modbus TCP gateway (serial server). The integration will scan the RS-485 bus and detect slave addresses automatically.",
         "data": {
+          "host": "Gateway IP address or hostname",
+          "port": "Modbus TCP port"
+        }
+      },
+      "pick": {
+        "title": "Select controller",
+        "description": "Scanned {host} and found slave addresses: {slaves}. Pick the one to add. Addresses already added are hidden, so repeat this flow to add the next controller.",
+        "data": {
+          "slave": "Slave address (485 address)",
           "name": "Device name",
-          "host": "IP address or hostname",
-          "port": "Modbus TCP port",
-          "slave": "Slave address (1-247)",
-          "scan_interval": "Polling interval (seconds)",
-          "register_offset": "Register address mapping"
+          "scan_interval": "Polling interval (seconds)"
         }
       },
       "reconfigure": {
@@ -27,7 +32,9 @@
       }
     },
     "error": {
-      "cannot_connect": "Failed to connect. Check IP, port, slave address and network."
+      "cannot_connect": "Failed to connect. Check IP, port, slave address and network.",
+      "no_device_found": "No controller answered on the bus. Check the gateway IP, port and RS-485 wiring.",
+      "all_configured": "All controllers found on this gateway have already been added."
     },
     "abort": {
       "already_configured": "This device is already configured.",

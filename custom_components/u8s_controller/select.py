@@ -1,4 +1,8 @@
-"""U8 控制器 select 平台：枚举型可配置参数。"""
+"""U8 控制器 select 平台：枚举型可配置参数。
+
+注意：工作模式 **不在这里**。它由 climate 的 preset 承载（见 climate.py），
+这样用户只在一张卡片上操作，且模式寄存器只有一个写入方。
+"""
 
 from __future__ import annotations
 
